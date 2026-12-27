@@ -551,7 +551,7 @@ public final class HumanGui implements InvocationHandler {
      * What the player can use at this prompt, from Forge's scan. That scan pays costs the way Forge's AI does, which ignores
      * mana abilities that cost mana (Viridescent Bog's {1},{T}) or that are not plain mana abilities. When the player has
      * one of those untapped, a card also counts as usable if its mana value fits the mana the player could make, colors
-     * aside: lighting a card too many beats passing a priority the player could have used. Each source counts what its
+     * aside (nor does the scan spend mana as though it were another color, see ConvertedMana): lighting a card too many beats passing a priority the player could have used. Each source counts what its
      * best ability makes less what that ability costs: Sol Ring 2, Skycloud Expanse ({1},{T}: {W}{U}) 1.
      */
     private Set<Integer> usable(forge.gamemodes.match.input.Input input) {
@@ -578,13 +578,15 @@ public final class HumanGui implements InvocationHandler {
     private static final long RESPONSE_SCAN_MS = 400;
     private Set<Integer> withOverlooked(Set<Integer> scanned) {
         var player = controller.getPlayer();
-        if (!overlookedMana(player)) return scanned;
-        int mana = manaOf(player);
         var result = new HashSet<>(scanned);
         var cards = new ArrayList<forge.game.card.Card>();
         for (var zone : List.of(ZoneType.Hand, ZoneType.Battlefield, ZoneType.Flashback)) for (var card : player.getCardsIn(zone)) cards.add(card);
         // The top of the library, which some cards let its owner play.
         player.getCardsIn(ZoneType.Library).stream().limit(1).forEach(cards::add);
+        cards.removeIf(card -> result.contains(card.getId()));
+        result.addAll(ConvertedMana.usable(player, cards));
+        if (!overlookedMana(player)) return result;
+        int mana = manaOf(player);
         for (var card : cards) {
             if (result.contains(card.getId())) continue;
             for (var ability : card.getAllPossibleAbilities(player, true)) {
@@ -686,20 +688,21 @@ public final class HumanGui implements InvocationHandler {
                 if (!card.isInPlay() && usable.contains(card.getId()) && (card.hasKeyword(forge.game.keyword.Keyword.CONVOKE) || card.hasKeyword(forge.game.keyword.Keyword.IMPROVISE))) found.add(card);
         if (found.isEmpty()) return Set.of();
         int more = overlookedMana(player) ? manaOf(player) : -1;
+        var converting = ConvertedMana.statics(player);
         var result = new HashSet<Integer>();
         player.runWithController(() -> {
-            for (var card : found) if (card.getCMC() > more && !payableByMana(card, player)) result.add(card.getId());
+            for (var card : found) if (card.getCMC() > more && !payableByMana(card, player, converting)) result.add(card.getId());
         }, new forge.ai.PlayerControllerAi(player.getGame(), player, player.getOriginalLobbyPlayer()) {
             @Override public Map<forge.game.card.Card, forge.card.mana.ManaCostShard> chooseCardsForConvokeOrImprovise(SpellAbility sa, forge.card.mana.ManaCost cost,
                     forge.game.card.CardCollectionView untapped, boolean artifacts, boolean creatures, Integer most) { return Map.of(); }
         });
         return result;
     }
-    private static boolean payableByMana(forge.game.card.Card card, forge.game.player.Player player) {
+    private static boolean payableByMana(forge.game.card.Card card, forge.game.player.Player player, List<forge.game.staticability.StaticAbility> converting) {
         for (var ability : card.getAllPossibleAbilities(player, true)) {
             if (ability.isManaAbility()) continue;
             var cost = ability.getPayCosts();
-            if (cost == null || !cost.hasManaCost() || forge.ai.ComputerUtilMana.canPayManaCost(ability, player, 0, false)) return true;
+            if (cost == null || !cost.hasManaCost() || forge.ai.ComputerUtilMana.canPayManaCost(ability, player, 0, false) || ConvertedMana.pays(ability, player, converting)) return true;
         }
         return false;
     }

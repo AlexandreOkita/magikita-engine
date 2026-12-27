@@ -92,7 +92,7 @@ namespace Magikita
         }
     }
 
-    public enum Act { None, OpenPage, OpenRooms, AskAgain, Retry, Restart, Close, Download }
+    public enum Act { None, OpenPage, OpenRooms, AskAgain, Retry, Restart, Download }
     public enum Tone { Waiting, Good, Bad }
 
     /// <summary>What the panel says and offers in each state. The Mac's own are in mac/Sources/Magikita/Words.swift.</summary>
@@ -144,9 +144,9 @@ namespace Magikita
                     Say(T("Aberto em outro lugar", "Open somewhere else"), T("Outra cópia do app usou esta conexão, então esta parou.", "Another copy of the app took this connection, so this one stopped."),
                         Tone.Waiting, T("Não conectado", "Not connected"), Act.Restart, T("Usar aqui", "Use it here")); break;
                 case HostState.Incomplete:
-                    Say(T("Extraia a pasta primeiro", "Extract the folder first"),
-                        T("Faltam arquivos ao lado do Magikita.exe. Extraia o arquivo .zip inteiro e abra o app na pasta extraída.", "Files are missing next to Magikita.exe. Extract the whole .zip file and open the app in the extracted folder."),
-                        Tone.Bad, T("Não conectado", "Not connected"), Act.Close, T("Fechar", "Close")); break;
+                    Say(T("Instale de novo", "Install it again"),
+                        T("Faltam arquivos do Magikita neste computador. A conexão com a sua conta continua valendo.", "Some of Magikita's files are missing on this computer. It stays connected to your account."),
+                        Tone.Bad, T("Não conectado", "Not connected"), Act.Download, T("Baixar o instalador", "Download the installer")); break;
                 case HostState.Outdated:
                     Say(T("Atualize para jogar", "Update to play"),
                         T("Esta versão não funciona mais com o site. Instale a nova: este computador continua conectado à sua conta.", "This version no longer works with the site. Install the new one: this computer stays connected to your account."),

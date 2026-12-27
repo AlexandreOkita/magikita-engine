@@ -35,13 +35,17 @@ Mac (Apple Silicon, with Xcode and `JAVA_HOME` at a JDK 17):
 
     services/play-relay/mac/build.sh "$PWD/built" @VERSION@
 
-Windows, from a Mac or Linux (with the .NET SDK, and `WINDOWS_JDK` at a JDK 17 for Windows, unzipped):
+Windows, with its installer (on Windows, with `JAVA_HOME` at a JDK 17):
+
+    services\play-relay\desktop\build.ps1 -Out "$PWD\built\Magikita" -Version @VERSION@ -Image deckbench-forge-bridge:local
+
+Windows without the installer, from a Mac or Linux (with the .NET SDK, and `WINDOWS_JDK` at a JDK 17 for Windows, unzipped):
 
     services/play-relay/desktop/build.sh "$PWD/built" @VERSION@
 
 A changed app runs like the original one: on the Mac, `build.sh` signs it for the computer that packs it.
 
-Both need `PLAY_RELAY_URL`, the address of the relay that takes the players to the computer that hosts: this package does not include one.
+All need `PLAY_RELAY_URL`, the address of the relay that takes the players to the computer that hosts: this package does not include one.
 
 ## Libraries and Java
 

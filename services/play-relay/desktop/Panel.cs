@@ -210,7 +210,6 @@ namespace Magikita
             else if (act == Act.Retry) engine.RetryNow();
             else if (act == Act.Restart) engine.Restart();
             else if (act == Act.Download) engine.OpenDownload();
-            else if (act == Act.Close) Close();
         }
         public void ShowLog(bool visible)
         {

@@ -166,7 +166,7 @@ namespace Magikita
         }
         [DllImport("kernel32.dll")] private static extern uint SetThreadExecutionState(uint flags);
 
-        /// <summary>False when the engine is not next to the app, as when it was opened from inside the .zip.</summary>
+        /// <summary>False when the engine is not next to the app, as when only Magikita.exe was copied somewhere.</summary>
         private bool Prepare(ProcessStartInfo start)
         {
             var inside = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "engine");

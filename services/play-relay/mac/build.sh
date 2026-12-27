@@ -42,8 +42,7 @@ du -sh "$out"
 [ -n "${SIGN_AS:-}" ] && [ -n "${NOTARY:-}" ] || { echo "Signed for this Mac only: SIGN_AS and NOTARY make one to give away."; exit 0; }
 
 dmg="$(dirname "$out")/Magikita-$version.dmg"
-mkdir "$work/disk"; ditto "$out" "$work/disk/Magikita.app"; ln -s /Applications "$work/disk/Applications"
-hdiutil create -quiet -fs HFS+ -volname Magikita -srcfolder "$work/disk" -format ULMO "$dmg"
+"$here/disk.sh" "$out" "$dmg" "$version"
 codesign --timestamp --sign "$SIGN_AS" "$dmg"
 # Apple answers in a few minutes; when it refuses: xcrun notarytool log <id> --keychain-profile "$NOTARY"
 xcrun notarytool submit "$dmg" --keychain-profile "$NOTARY" --wait | tee "$work/answer"

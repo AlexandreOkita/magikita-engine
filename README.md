@@ -1,4 +1,4 @@
-# Magikita 0.2.0: source code
+# Magikita 0.2.1: source code
 
 The source of Magikita's rules engine and of its app for hosting games, for the Mac and Windows, under the GNU General Public License, version 3 (`LICENSE`).
 You may use, study, change and share it under that license. It comes with no warranty.
@@ -33,15 +33,19 @@ The packing scripts take the engine from a Docker image, which downloads the sam
 
 Mac (Apple Silicon, with Xcode and `JAVA_HOME` at a JDK 17):
 
-    services/play-relay/mac/build.sh "$PWD/built" 0.2.0
+    services/play-relay/mac/build.sh "$PWD/built" 0.2.1
 
-Windows, from a Mac or Linux (with the .NET SDK, and `WINDOWS_JDK` at a JDK 17 for Windows, unzipped):
+Windows, with its installer (on Windows, with `JAVA_HOME` at a JDK 17):
 
-    services/play-relay/desktop/build.sh "$PWD/built" 0.2.0
+    services\play-relay\desktop\build.ps1 -Out "$PWD\built\Magikita" -Version 0.2.1 -Image deckbench-forge-bridge:local
+
+Windows without the installer, from a Mac or Linux (with the .NET SDK, and `WINDOWS_JDK` at a JDK 17 for Windows, unzipped):
+
+    services/play-relay/desktop/build.sh "$PWD/built" 0.2.1
 
 A changed app runs like the original one: on the Mac, `build.sh` signs it for the computer that packs it.
 
-Both need `PLAY_RELAY_URL`, the address of the relay that takes the players to the computer that hosts: this package does not include one.
+All need `PLAY_RELAY_URL`, the address of the relay that takes the players to the computer that hosts: this package does not include one.
 
 ## Libraries and Java
 
