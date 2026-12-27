@@ -1,0 +1,483 @@
+diff --git a/forge-ai/src/main/java/forge/ai/ComputerUtilCombat.java b/forge-ai/src/main/java/forge/ai/ComputerUtilCombat.java
+--- a/forge-ai/src/main/java/forge/ai/ComputerUtilCombat.java
++++ b/forge-ai/src/main/java/forge/ai/ComputerUtilCombat.java
+@@ -63,6 +63,53 @@
+  * @version $Id: ComputerUtil.java 19179 2013-01-25 18:48:29Z Max mtg  $
+  */
+ public class ComputerUtilCombat {
++    static boolean combatTrigger(Trigger trigger) {
++        TriggerType mode = trigger.getMode();
++        return mode == TriggerType.Attacks || mode == TriggerType.AttackerUnblocked || mode == TriggerType.Blocks
++                || mode == TriggerType.AttackerBlocked || mode == TriggerType.AttackerBlockedByCreature
++                || mode == TriggerType.DamageDone;
++    }
++
++    // Private combat built solely for one AI forecast. The board stays fixed
++    // as blocks change. Only reuse the combat-independent (null combat)
++    // unblocked estimates. Recompute which attackers connect on every pass.
++    static final class Forecast extends Combat {
++        private final Player defender;
++        private final Map<Card, Integer> damage = new java.util.IdentityHashMap<>();
++        private final Map<Card, Integer> poison = new java.util.IdentityHashMap<>();
++
++        Forecast(Player attacker, Player defender) {
++            super(attacker);
++            this.defender = defender;
++        }
++
++        // Attackers are fixed before the forecast starts assigning blockers.
++        // Lure checks read both ordinary and hidden keywords. The blocker's
++        // explicit must-block cards are checked separately by CombatUtil.
++        private CardCollection possibleLures;
++
++        @Override
++        protected CardCollectionView attackersForBlockRequirements() {
++            if (possibleLures == null) {
++                possibleLures = new CardCollection();
++                for (Card c : getAttackers()) {
++                    if (!c.getKeywords().isEmpty() || c.getHiddenExtrinsicKeywords().iterator().hasNext()) {
++                        possibleLures.add(c);
++                    }
++                }
++            }
++            return possibleLures;
++        }
++
++        int damage(Card c) {
++            return damage.computeIfAbsent(c, a -> damageIfUnblocked(a, defender, null, false));
++        }
++
++        int poison(Card c) {
++            return poison.computeIfAbsent(c, a -> poisonIfUnblocked(a, defender));
++        }
++    }
++
+
+     /**
+      * <p>
+@@ -316,7 +363,11 @@
+                 }
+             }
+
+-            damage += sumDamageIfUnblocked(unblocked, ai);
++            if (combat instanceof Forecast forecast && forecast.defender == ai) {
++                for (Card c : unblocked) damage += forecast.damage(c);
++            } else {
++                damage += sumDamageIfUnblocked(unblocked, ai);
++            }
+         }
+
+         return ai.getLife() - damage;
+@@ -360,7 +411,11 @@
+             }
+         }
+
+-        poison += sumPoisonIfUnblocked(unblocked, ai);
++        if (combat instanceof Forecast forecast && forecast.defender == ai) {
++            for (Card c : unblocked) poison += forecast.poison(c);
++        } else {
++            poison += sumPoisonIfUnblocked(unblocked, ai);
++        }
+
+         return ai.getPoisonCounters() + poison;
+     }
+@@ -771,9 +826,7 @@
+         TriggerType mode = trigger.getMode();
+         // every other mode ends in false below; the requirements check runs a
+         // valid-card filter per trigger on the battlefield per attacker-blocker pair
+-        if (mode != TriggerType.Attacks && mode != TriggerType.AttackerUnblocked && mode != TriggerType.Blocks
+-                && mode != TriggerType.AttackerBlocked && mode != TriggerType.AttackerBlockedByCreature
+-                && mode != TriggerType.DamageDone) {
++        if (!combatTrigger(trigger)) {
+             return false;
+         }
+         if (!trigger.zonesCheck(game.getZoneOf(trigger.getHostCard()))) {
+@@ -936,10 +989,10 @@
+         }
+
+         final FCollection<Trigger> theTriggers = new FCollection<>();
+-        for (Card card : game.getCardsIn(ZoneType.Battlefield)) {
++        for (Card card : CombatUtil.triggerSources(game, ZoneType.Battlefield)) {
+             theTriggers.addAll(card.getTriggers());
+         }
+-        for (Card card : game.getCardsIn(ZoneType.Command)) {
++        for (Card card : CombatUtil.triggerSources(game, ZoneType.Command)) {
+             theTriggers.addAll(card.getTriggers());
+         }
+         theTriggers.addAll(attacker.getTriggers());
+@@ -1045,10 +1098,10 @@
+
+         final Game game = attacker.getGame();
+         final FCollection<Trigger> theTriggers = new FCollection<>();
+-        for (Card card : game.getCardsIn(ZoneType.Battlefield)) {
++        for (Card card : CombatUtil.triggerSources(game, ZoneType.Battlefield)) {
+             theTriggers.addAll(card.getTriggers());
+         }
+-        for (Card card : game.getCardsIn(ZoneType.Command)) {
++        for (Card card : CombatUtil.triggerSources(game, ZoneType.Command)) {
+             theTriggers.addAll(card.getTriggers());
+         }
+         theTriggers.addAll(attacker.getTriggers());
+@@ -1180,10 +1233,10 @@
+
+         final Game game = attacker.getGame();
+         final FCollection<Trigger> theTriggers = new FCollection<>();
+-        for (Card card : game.getCardsIn(ZoneType.Battlefield)) {
++        for (Card card : CombatUtil.triggerSources(game, ZoneType.Battlefield)) {
+             theTriggers.addAll(card.getTriggers());
+         }
+-        for (Card card : game.getCardsIn(ZoneType.Command)) {
++        for (Card card : CombatUtil.triggerSources(game, ZoneType.Command)) {
+             theTriggers.addAll(card.getTriggers());
+         }
+         // if the defender has first strike and wither the attacker will deal
+@@ -1380,10 +1433,10 @@
+
+         final Game game = attacker.getGame();
+         final FCollection<Trigger> theTriggers = new FCollection<>();
+-        for (Card card : game.getCardsIn(ZoneType.Battlefield)) {
++        for (Card card : CombatUtil.triggerSources(game, ZoneType.Battlefield)) {
+             theTriggers.addAll(card.getTriggers());
+         }
+-        for (Card card : game.getCardsIn(ZoneType.Command)) {
++        for (Card card : CombatUtil.triggerSources(game, ZoneType.Command)) {
+             theTriggers.addAll(card.getTriggers());
+         }
+         if (blocker != null) {
+@@ -1590,7 +1643,7 @@
+
+         // check Destroy triggers (Cockatrice and friends)
+         final FCollection<Trigger> theTriggers = new FCollection<>();
+-        for (Card card : attacker.getGame().getCardsIn(ZoneType.Battlefield)) {
++        for (Card card : CombatUtil.triggerSources(attacker.getGame(), ZoneType.Battlefield)) {
+             theTriggers.addAll(card.getTriggers());
+         }
+         for (Trigger trigger : theTriggers) {
+@@ -1847,7 +1900,7 @@
+
+         final Game game = blocker.getGame();
+         final FCollection<Trigger> theTriggers = new FCollection<>();
+-        for (Card card : game.getCardsIn(ZoneType.Battlefield)) {
++        for (Card card : CombatUtil.triggerSources(game, ZoneType.Battlefield)) {
+             theTriggers.addAll(card.getTriggers());
+         }
+         for (Trigger trigger : theTriggers) {
+diff --git a/forge-ai/src/main/java/forge/ai/ComputerUtilCard.java b/forge-ai/src/main/java/forge/ai/ComputerUtilCard.java
+--- a/forge-ai/src/main/java/forge/ai/ComputerUtilCard.java
++++ b/forge-ai/src/main/java/forge/ai/ComputerUtilCard.java
+@@ -851,9 +851,13 @@
+      * @return list of creatures assigned to block in the simulation
+      */
+     public static CardCollectionView getLikelyBlockers(final Player ai, final CardCollectionView blockers) {
++        return CombatUtil.forecast(ai.getGame(), ComputerUtilCombat::combatTrigger, () -> predictBlockers(ai, blockers));
++    }
++
++    private static CardCollectionView predictBlockers(final Player ai, final CardCollectionView blockers) {
+         AiBlockController aiBlk = new AiBlockController(ai, false);
+         final Player opp = AiAttackController.choosePreferredDefenderPlayer(ai);
+-        Combat combat = new Combat(opp);
++        Combat combat = new ComputerUtilCombat.Forecast(opp, ai);
+         //Use actual attackers if available, else consider all possible attackers
+         Combat currentCombat = ai.getGame().getCombat();
+         if (currentCombat != null && currentCombat.getAttackingPlayer() != ai) {
+diff --git a/forge-ai/src/main/java/forge/ai/ComputerUtil.java b/forge-ai/src/main/java/forge/ai/ComputerUtil.java
+--- a/forge-ai/src/main/java/forge/ai/ComputerUtil.java
++++ b/forge-ai/src/main/java/forge/ai/ComputerUtil.java
+@@ -3286,7 +3286,7 @@
+      * the opponent has nothing that can attack.
+      */
+     private static Combat predictNextCombat(Player ai, Player opp, final CardCollection excludedBlockers) {
+-        Combat combat = new Combat(opp);
++        Combat combat = new ComputerUtilCombat.Forecast(opp, ai);
+         boolean containsAttacker = false;
+         boolean thisCombat = ai.getGame().getPhaseHandler().isPlayerTurn(opp) && ai.getGame().getPhaseHandler().getPhase().isBefore(PhaseType.COMBAT_BEGIN);
+
+diff --git a/forge-game/src/main/java/forge/trackable/Tracker.java b/forge-game/src/main/java/forge/trackable/Tracker.java
+--- a/forge-game/src/main/java/forge/trackable/Tracker.java
++++ b/forge-game/src/main/java/forge/trackable/Tracker.java
+@@ -56,6 +56,10 @@
+     }
+
+     public <T> void putObj(TrackableType<T> type, Integer id, T val) {
++        // CombatView has a fresh negative id on each edit. The current
++        // snapshot lives on GameView. Registering every temporary snapshot
++        // would retain the entire history of speculative block assignments.
++        if (type == TrackableTypes.CombatViewType && id < 0) return;
+         objLookups.put(type, id, val);
+     }
+
+diff --git a/forge-game/src/main/java/forge/game/combat/CombatUtil.java b/forge-game/src/main/java/forge/game/combat/CombatUtil.java
+--- a/forge-game/src/main/java/forge/game/combat/CombatUtil.java
++++ b/forge-game/src/main/java/forge/game/combat/CombatUtil.java
+@@ -54,6 +54,56 @@
+  * @version $Id$
+  */
+ public class CombatUtil {
++    // A blocker forecast rearranges bands, never the underlying board.
++    // Restrict the source lists to that single synchronous call. Conditions,
++    // target legality and trigger applicability still run for every pairing.
++    private static final ThreadLocal<Sources> FORECAST = new ThreadLocal<>();
++
++    private static final class Sources {
++        final Game game;
++        final CardCollection statics = new CardCollection();
++        final CardCollection field = new CardCollection();
++        final CardCollection command = new CardCollection();
++
++        Sources(Game game, java.util.function.Predicate<forge.game.trigger.Trigger> relevant) {
++            this.game = game;
++            for (Card c : game.getCardsIn(ZoneType.STATIC_ABILITIES_SOURCE_ZONES)) {
++                if (!c.getStaticAbilities().isEmpty()) statics.add(c);
++            }
++            for (Card c : game.getCardsIn(ZoneType.Battlefield)) {
++                if (c.getTriggers().anyMatch(relevant)) field.add(c);
++            }
++            for (Card c : game.getCardsIn(ZoneType.Command)) {
++                if (c.getTriggers().anyMatch(relevant)) command.add(c);
++            }
++        }
++    }
++
++    public static <T> T forecast(Game game, java.util.function.Predicate<forge.game.trigger.Trigger> relevant, java.util.function.Supplier<T> predict) {
++        Sources previous = FORECAST.get();
++        FORECAST.set(new Sources(game, relevant));
++        try {
++            return predict.get();
++        } finally {
++            if (previous == null) FORECAST.remove();
++            else FORECAST.set(previous);
++        }
++    }
++
++    public static CardCollectionView staticSources(Game game) {
++        Sources s = FORECAST.get();
++        return s != null && s.game == game ? s.statics : game.getCardsIn(ZoneType.STATIC_ABILITIES_SOURCE_ZONES);
++    }
++
++    public static CardCollectionView triggerSources(Game game, ZoneType zone) {
++        Sources s = FORECAST.get();
++        if (s != null && s.game == game) {
++            if (zone == ZoneType.Battlefield) return s.field;
++            if (zone == ZoneType.Command) return s.command;
++        }
++        return game.getCardsIn(zone);
++    }
++
+
+     public static FCollectionView<GameEntity> getAllPossibleDefenders(final Player playerWhoAttacks) {
+         // Opponents, opposing planeswalkers, and any battle you don't protect
+@@ -764,7 +814,7 @@
+             return false;
+         }
+
+-        final CardCollectionView attackers = combat.getAttackers();
++        final CardCollectionView attackers = combat.attackersForBlockRequirements();
+
+         final CardCollection requirementCards = new CardCollection();
+         final Player defender = blocker.getController();
+@@ -819,7 +869,7 @@
+
+         // a creature that can't block alone is not required to block if no other creature can block with it
+         if ((blocker.hasKeyword("CARDNAME can't attack or block alone.") || blocker.hasKeyword("CARDNAME can't block alone."))
+-                && blocker.getController().getCreaturesInPlay().stream().noneMatch(c -> c != blocker && canBlockAtLeastOne(c, attackers))) {
++                && blocker.getController().getCreaturesInPlay().stream().noneMatch(c -> c != blocker && canBlockAtLeastOne(c, combat.getAttackers()))) {
+             return false;
+         }
+
+diff --git a/forge-game/src/main/java/forge/game/staticability/StaticAbilityCantPreventDamage.java b/forge-game/src/main/java/forge/game/staticability/StaticAbilityCantPreventDamage.java
+--- a/forge-game/src/main/java/forge/game/staticability/StaticAbilityCantPreventDamage.java
++++ b/forge-game/src/main/java/forge/game/staticability/StaticAbilityCantPreventDamage.java
+@@ -1,13 +1,13 @@
+ package forge.game.staticability;
+
+ import forge.game.card.Card;
++import forge.game.combat.CombatUtil;
+ import forge.game.card.CardCollection;
+-import forge.game.zone.ZoneType;
+
+ public class StaticAbilityCantPreventDamage {
+
+     public static boolean cantPreventDamage(final Card source, final boolean isCombat) {
+-        CardCollection list = new CardCollection(source.getGame().getCardsIn(ZoneType.STATIC_ABILITIES_SOURCE_ZONES));
++        CardCollection list = new CardCollection(CombatUtil.staticSources(source.getGame()));
+         list.add(source);
+         for (final Card ca : list) {
+             for (final StaticAbility stAb : ca.staticCandidates(StaticAbilityMode.CantPreventDamage)) {
+diff --git a/forge-game/src/main/java/forge/game/staticability/StaticAbilityWitherDamage.java b/forge-game/src/main/java/forge/game/staticability/StaticAbilityWitherDamage.java
+--- a/forge-game/src/main/java/forge/game/staticability/StaticAbilityWitherDamage.java
++++ b/forge-game/src/main/java/forge/game/staticability/StaticAbilityWitherDamage.java
+@@ -2,13 +2,13 @@
+
+ import forge.game.Game;
+ import forge.game.card.Card;
+-import forge.game.zone.ZoneType;
++import forge.game.combat.CombatUtil;
+
+ public class StaticAbilityWitherDamage {
+
+     static public boolean isWitherDamage(Card source) {
+         final Game game = source.getGame();
+-        for (final Card ca : game.getCardsIn(ZoneType.STATIC_ABILITIES_SOURCE_ZONES)) {
++        for (final Card ca : CombatUtil.staticSources(game)) {
+             for (final StaticAbility stAb : ca.getStaticAbilities()) {
+                 if (!stAb.checkConditions(StaticAbilityMode.WitherDamage)) {
+                     continue;
+diff --git a/forge-game/src/main/java/forge/game/staticability/StaticAbilityCombatDamageToughness.java b/forge-game/src/main/java/forge/game/staticability/StaticAbilityCombatDamageToughness.java
+--- a/forge-game/src/main/java/forge/game/staticability/StaticAbilityCombatDamageToughness.java
++++ b/forge-game/src/main/java/forge/game/staticability/StaticAbilityCombatDamageToughness.java
+@@ -2,13 +2,13 @@
+
+ import forge.game.Game;
+ import forge.game.card.Card;
+-import forge.game.zone.ZoneType;
++import forge.game.combat.CombatUtil;
+
+ public class StaticAbilityCombatDamageToughness {
+
+     public static boolean combatDamageToughness(final Card card)  {
+         final Game game = card.getGame();
+-        for (final Card ca : game.getCardsIn(ZoneType.STATIC_ABILITIES_SOURCE_ZONES)) {
++        for (final Card ca : CombatUtil.staticSources(game)) {
+             if (ca.getCurrentState().firstApplicableStatic(StaticAbilityMode.CombatDamageToughness,
+                     stAb -> applyCombatDamageToughnessAbility(stAb, card)) != null) {
+                 return true;
+diff --git a/forge-game/src/main/java/forge/game/staticability/StaticAbilityAssignNoCombatDamage.java b/forge-game/src/main/java/forge/game/staticability/StaticAbilityAssignNoCombatDamage.java
+--- a/forge-game/src/main/java/forge/game/staticability/StaticAbilityAssignNoCombatDamage.java
++++ b/forge-game/src/main/java/forge/game/staticability/StaticAbilityAssignNoCombatDamage.java
+@@ -1,13 +1,13 @@
+ package forge.game.staticability;
+
+ import forge.game.card.Card;
++import forge.game.combat.CombatUtil;
+ import forge.game.card.CardCollection;
+-import forge.game.zone.ZoneType;
+
+ public class StaticAbilityAssignNoCombatDamage {
+
+     public static boolean assignNoCombatDamage(final Card card) {
+-        CardCollection list = new CardCollection(card.getGame().getCardsIn(ZoneType.STATIC_ABILITIES_SOURCE_ZONES));
++        CardCollection list = new CardCollection(CombatUtil.staticSources(card.getGame()));
+         list.add(card);
+         for (final Card ca : list) {
+             if (ca.getCurrentState().firstApplicableStatic(StaticAbilityMode.AssignNoCombatDamage,
+diff --git a/forge-game/src/main/java/forge/game/staticability/StaticAbilityCombatDamageNegatePower.java b/forge-game/src/main/java/forge/game/staticability/StaticAbilityCombatDamageNegatePower.java
+--- a/forge-game/src/main/java/forge/game/staticability/StaticAbilityCombatDamageNegatePower.java
++++ b/forge-game/src/main/java/forge/game/staticability/StaticAbilityCombatDamageNegatePower.java
+@@ -2,12 +2,12 @@
+
+ import forge.game.Game;
+ import forge.game.card.Card;
+-import forge.game.zone.ZoneType;
++import forge.game.combat.CombatUtil;
+
+ public class StaticAbilityCombatDamageNegatePower {
+     public static boolean combatDamageNegatePower(final Card card)  {
+         final Game game = card.getGame();
+-        for (final Card ca : game.getCardsIn(ZoneType.STATIC_ABILITIES_SOURCE_ZONES)) {
++        for (final Card ca : CombatUtil.staticSources(game)) {
+             if (ca.getCurrentState().firstApplicableStatic(StaticAbilityMode.CombatDamageNegatePower,
+                     stAb -> applyCombatDamageNegatePowerAbility(stAb, card)) != null) {
+                 return true;
+diff --git a/forge-game/src/main/java/forge/game/staticability/StaticAbilityCantAttackBlock.java b/forge-game/src/main/java/forge/game/staticability/StaticAbilityCantAttackBlock.java
+--- a/forge-game/src/main/java/forge/game/staticability/StaticAbilityCantAttackBlock.java
++++ b/forge-game/src/main/java/forge/game/staticability/StaticAbilityCantAttackBlock.java
+@@ -24,11 +24,11 @@
+ import forge.game.GameEntity;
+ import forge.game.ability.AbilityUtils;
+ import forge.game.card.Card;
++import forge.game.combat.CombatUtil;
+ import forge.game.card.CardCollection;
+ import forge.game.cost.Cost;
+ import forge.game.keyword.Keyword;
+ import forge.game.player.Player;
+-import forge.game.zone.ZoneType;
+
+ /**
+  * The Class StaticAbility_CantBeCast.
+@@ -46,7 +46,7 @@
+             return true;
+         }
+
+-        for (final Card ca : attacker.getGame().getCardsIn(ZoneType.STATIC_ABILITIES_SOURCE_ZONES)) {
++        for (final Card ca : CombatUtil.staticSources(attacker.getGame())) {
+             if (ca.getCurrentState().firstApplicableStatic(StaticAbilityMode.CantAttack,
+                     stAb -> applyCantAttackAbility(stAb, attacker, defender)) != null) {
+                 return true;
+@@ -120,7 +120,7 @@
+     }
+
+     public static boolean canAttackDefender(final Card card, final GameEntity target) {
+-        for (final Card ca : card.getGame().getCardsIn(ZoneType.STATIC_ABILITIES_SOURCE_ZONES)) {
++        for (final Card ca : CombatUtil.staticSources(card.getGame())) {
+             for (final StaticAbility stAb : ca.getStaticAbilities()) {
+                 if (!stAb.checkConditions(StaticAbilityMode.CanAttackDefender)) {
+                     continue;
+@@ -174,7 +174,7 @@
+
+     public static boolean canBlockTapped(final Card card)  {
+         final Game game = card.getGame();
+-        for (final Card ca : game.getCardsIn(ZoneType.STATIC_ABILITIES_SOURCE_ZONES)) {
++        for (final Card ca : CombatUtil.staticSources(game)) {
+             for (final StaticAbility stAb : ca.getStaticAbilities()) {
+                 if (!stAb.checkConditions(StaticAbilityMode.BlockTapped)) {
+                     continue;
+@@ -265,7 +265,7 @@
+     }
+
+     public static boolean canBlockIfReach(final Card attacker, final Card blocker) {
+-        for (final Card ca : attacker.getGame().getCardsIn(ZoneType.STATIC_ABILITIES_SOURCE_ZONES)) {
++        for (final Card ca : CombatUtil.staticSources(attacker.getGame())) {
+             for (final StaticAbility stAb : ca.getStaticAbilities()) {
+                 if (!stAb.checkConditions(StaticAbilityMode.CanBlockIfReach)) {
+                     continue;
+@@ -289,7 +289,7 @@
+     }
+
+     public static boolean canBlockIfShadow(final Card attacker, final Card blocker) {
+-        for (final Card ca : attacker.getGame().getCardsIn(ZoneType.STATIC_ABILITIES_SOURCE_ZONES)) {
++        for (final Card ca : CombatUtil.staticSources(attacker.getGame())) {
+             for (final StaticAbility stAb : ca.getStaticAbilities()) {
+                 if (!stAb.checkConditions(StaticAbilityMode.CanBlockIfShadow)) {
+                     continue;
+@@ -389,7 +389,7 @@
+         if (!attacker.isSick()) {
+             return true;
+         }
+-        for (final Card ca : game.getCardsIn(ZoneType.STATIC_ABILITIES_SOURCE_ZONES)) {
++        for (final Card ca : CombatUtil.staticSources(game)) {
+             for (final StaticAbility stAb : ca.getStaticAbilities()) {
+                 if (!stAb.checkConditions(StaticAbilityMode.CanAttackIfHaste)) {
+                     continue;
+@@ -422,7 +422,7 @@
+         }
+
+         final Game game = attacker.getGame();
+-        for (final Card ca : game.getCardsIn(ZoneType.STATIC_ABILITIES_SOURCE_ZONES)) {
++        for (final Card ca : CombatUtil.staticSources(game)) {
+             for (final StaticAbility stAb : ca.getStaticAbilities()) {
+                 if (!stAb.checkConditions(StaticAbilityMode.MinMaxBlocker)) {
+                     continue;
+@@ -456,7 +456,7 @@
+
+     public static boolean attackVigilance(final Card card)  {
+         final Game game = card.getGame();
+-        for (final Card ca : game.getCardsIn(ZoneType.STATIC_ABILITIES_SOURCE_ZONES)) {
++        for (final Card ca : CombatUtil.staticSources(game)) {
+             for (final StaticAbility stAb : ca.getStaticAbilities()) {
+                 if (!stAb.checkConditions(StaticAbilityMode.AttackVigilance)) {
+                     continue;
+diff --git a/forge-game/src/main/java/forge/game/combat/Combat.java b/forge-game/src/main/java/forge/game/combat/Combat.java
+--- a/forge-game/src/main/java/forge/game/combat/Combat.java
++++ b/forge-game/src/main/java/forge/game/combat/Combat.java
+@@ -381,6 +381,11 @@
+         return false;
+     }
+
++    // A detached AI combat may narrow this to possible lure sources.
++    protected CardCollectionView attackersForBlockRequirements() {
++        return getAttackers();
++    }
++
+     public final CardCollection getAttackers() {
+         CardCollection result = new CardCollection();
+         for (AttackingBand ab : attackedByBands.get().values()) {

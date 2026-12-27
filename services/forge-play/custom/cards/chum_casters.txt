@@ -1,0 +1,8 @@
+Name:Chum Casters
+ManaCost:4 U U
+Types:Creature Shark Pirate
+PT:5/5
+K:Flash
+T:Mode$ ChangesZone | Origin$ Any | Destination$ Battlefield | ValidCard$ Card.Self | Execute$ TrigChum | TriggerDescription$ When this creature enters, until end of turn, each non-Shark creature loses all abilities and becomes a green Worm creature with base power and toughness 0/1. (Those creatures lose all other colors, card types, and creature types.)
+SVar:TrigChum:DB$ AnimateAll | ValidCards$ Creature.nonShark | Power$ 0 | Toughness$ 1 | RemoveAllAbilities$ True | Colors$ Green | OverwriteColors$ True | Types$ Creature,Worm | RemoveCardTypes$ True | RemoveCreatureTypes$ True
+Oracle:Flash\nWhen this creature enters, until end of turn, each non-Shark creature loses all abilities and becomes a green Worm creature with base power and toughness 0/1. (Those creatures lose all other colors, card types, and creature types.)

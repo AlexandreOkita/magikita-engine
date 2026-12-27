@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <!-- The home's bento wall in miniature: the Library, 2v2 Play and Keep or Mull on graphite. -->
+  <rect width="32" height="32" rx="5" fill="#141518"/>
+  <rect x="4" y="4" width="13" height="24" rx="1" fill="#4a6fa5"/>
+  <rect x="19" y="4" width="9" height="11" rx="1" fill="#b5483a"/>
+  <rect x="19" y="17" width="9" height="11" rx="1" fill="#3f8a72"/>
+</svg>

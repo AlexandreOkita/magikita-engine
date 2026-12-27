@@ -1,0 +1,8 @@
+Name:Sea's Tithe
+ManaCost:1 U
+Types:Enchantment Aura
+K:Flash
+K:Enchant:Permanent.OppCtrl+cmcLE4:permanent an opponent controls with mana value 4 or less
+SVar:AttachAILogic:Curse
+S:Mode$ Continuous | AffectedDefined$ Enchanted | SetColor$ Colorless | AddType$ Land & Island | RemoveCardTypes$ True | RemoveLandTypes$ True | Description$ Enchanted permanent is a colorless Island land. (It has no other types or abilities.)
+Oracle:Flash\nEnchant permanent an opponent controls with mana value 4 or less\nEnchanted permanent is a colorless Island land. (It has no other types or abilities.)

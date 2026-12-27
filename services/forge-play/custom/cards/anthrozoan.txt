@@ -1,0 +1,12 @@
+Name:Anthrozoan
+ManaCost:7
+Types:Artifact Creature Construct
+PT:7/7
+K:Trample
+K:Indestructible
+S:Mode$ CantSacrifice | ValidCard$ Card.Self | Description$ This creature can't be sacrificed and can't attack its owner.
+S:Mode$ CantAttack | ValidCard$ Card.Self | Target$ Player.CardOwner | Secondary$ True | Description$ This creature can't be sacrificed and can't attack its owner.
+T:Mode$ Phase | Phase$ End of Turn | ValidPlayer$ You | TriggerZones$ Battlefield | Execute$ TrigGive | TriggerDescription$ At the beginning of your end step, target opponent gains control of this creature. If they do, you draw two cards.
+SVar:TrigGive:DB$ GainControl | Defined$ Self | ValidTgts$ Opponent | SubAbility$ DBDraw
+SVar:DBDraw:DB$ Draw | Defined$ You | NumCards$ 2 | ConditionDefined$ Self | ConditionPresent$ Card.TargetedPlayerCtrl+inZoneBattlefield
+Oracle:Trample, indestructible\nThis creature can't be sacrificed and can't attack its owner.\nAt the beginning of your end step, target opponent gains control of this creature. If they do, you draw two cards.

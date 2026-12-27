@@ -1,0 +1,10 @@
+Name:Envelop in Darkness
+ManaCost:1 B
+Types:Instant
+A:SP$ Charm | MinCharmNum$ 1 | CharmNum$ Count$Compare X GE5.2.1 | Choices$ DBDraw,DBSacrifice,DBReturn | AdditionalDescription$ . If your commander's mana value is 5 or greater, you may choose two instead.
+SVar:DBDraw:DB$ Draw | Defined$ You | NumCards$ 1 | SubAbility$ DBLoseLife | SpellDescription$ You draw a card and lose 1 life.
+SVar:DBLoseLife:DB$ LoseLife | Defined$ You | LifeAmount$ 1
+SVar:DBSacrifice:DB$ Sacrifice | Defined$ Opponent | SacValid$ Enchantment | SpellDescription$ Each opponent sacrifices an enchantment of their choice.
+SVar:DBReturn:DB$ ChangeZone | Origin$ Graveyard | Destination$ Hand | ValidTgts$ Creature.YouOwn | TgtPrompt$ Select target creature card in your graveyard | SpellDescription$ Return target creature card from your graveyard to your hand.
+SVar:X:Count$ValidAll Card.IsCommander+YouOwn$GreatestCardManaCost
+Oracle:Choose one. If your commander's mana value is 5 or greater, you may choose two instead.\n• You draw a card and lose 1 life.\n• Each opponent sacrifices an enchantment of their choice.\n• Return target creature card from your graveyard to your hand.

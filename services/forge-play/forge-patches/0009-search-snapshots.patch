@@ -1,0 +1,2468 @@
+diff --git a/forge-game/src/main/java/forge/game/CardTraitBase.java b/forge-game/src/main/java/forge/game/CardTraitBase.java
+index c949c2ce..9405bc7c 100644
+--- a/forge-game/src/main/java/forge/game/CardTraitBase.java
++++ b/forge-game/src/main/java/forge/game/CardTraitBase.java
+@@ -739,4 +739,12 @@ public abstract class CardTraitBase implements GameObject, IHasCardView, IHasSVa
+         return List.of();
+     }
+
++    /** GameMemento verifies the stored field order once per runtime class.
++     * Compare by identity and value only. Contents are restored separately. */
++    protected final boolean matchesCardTraitBaseUndo(Object[] r, long[] p, int ref, int prim) {
++        return hostCard == r[ref + 48] && cardState == r[ref + 49] && keyword == r[ref + 50] && originalMapParams == r[ref + 51]
++                && mapParams == r[ref + 52] && sVars == r[ref + 53] && intrinsicChangedTextColors == r[ref + 54]
++                && intrinsicChangedTextTypes == r[ref + 55] && changedTextColors == r[ref + 56]
++                && changedTextTypes == r[ref + 57] && intrinsic == (p[prim + 11] != 0) && suppressed == (p[prim + 12] != 0);
++    }
+ }
+diff --git a/forge-game/src/main/java/forge/game/GameAction.java b/forge-game/src/main/java/forge/game/GameAction.java
+index b455fd6c..fba9f7df 100644
+--- a/forge-game/src/main/java/forge/game/GameAction.java
++++ b/forge-game/src/main/java/forge/game/GameAction.java
+@@ -81,25 +81,34 @@ public class GameAction {
+     private boolean libraryStaticsScanned = false;
+     private final Set<Integer> libraryStaticCardIds = new HashSet<>();
+
++    // Keep this negative filter in the game snapshot alongside the exact
++    // set. Re-read the card ID in library order, including after callbacks.
++    private long libraryStaticBits;
++
++    private void recordLibraryStatic(int id) {
++        libraryStaticCardIds.add(id);
++        libraryStaticBits |= 1L << id;
++    }
++
+     private void ensureLibraryStaticsScanned() {
+         if (libraryStaticsScanned) {
+             return;
+         }
+         libraryStaticsScanned = true;
+         game.forEachCardInGame(c -> {
+-            if (!c.getHiddenStaticAbilities().isEmpty() || !c.getStaticCommandList().isEmpty()) {
+-                libraryStaticCardIds.add(c.getId());
++            if (!c.hiddenStaticAbilitiesForScan().isEmpty() || !c.getStaticCommandList().isEmpty()) {
++                recordLibraryStatic(c.getId());
+                 return true;
+             }
+             for (StaticAbility stAb : c.getStaticAbilities()) {
+                 if (stAb.checkMode(StaticAbilityMode.Continuous)) {
+                     if (stAb.isCharacteristicDefining()) {
+-                        libraryStaticCardIds.add(c.getId());
++                        recordLibraryStatic(c.getId());
+                         break;
+                     }
+                     final String ez = stAb.getParam("EffectZone");
+                     if (ez != null && (ez.contains("Library") || ez.contains("All"))) {
+-                        libraryStaticCardIds.add(c.getId());
++                        recordLibraryStatic(c.getId());
+                         break;
+                     }
+                 }
+@@ -115,7 +124,7 @@ public class GameAction {
+         if (!co.getStaticCommandList().isEmpty()) {
+             staticList.add(co);
+         }
+-        for (StaticAbility stAb : co.getHiddenStaticAbilities()) {
++        for (StaticAbility stAb : co.hiddenStaticAbilitiesForScan()) {
+             if (stAb.checkMode(StaticAbilityMode.Continuous) && stAb.zonesCheck()) {
+                 staticAbilities.add(stAb);
+             }
+@@ -1179,7 +1188,10 @@ public class GameAction {
+                 }
+                 if (checkLib) {
+                     for (Card c : player.getZone(ZoneType.Library).getCards()) {
+-                        if (libraryStaticCardIds.contains(c.getId())) {
++                        // Most library cards miss. Only box an ID and probe
++                        // the set on a possible hit, including bit collisions.
++                        final int id = c.getId();
++                        if ((libraryStaticBits & (1L << id)) != 0 && libraryStaticCardIds.contains(id)) {
+                             collectCardStatics(c, preList, staticAbilities, staticList);
+                         }
+                     }
+diff --git a/forge-game/src/main/java/forge/game/GameEntity.java b/forge-game/src/main/java/forge/game/GameEntity.java
+index 318e65d7..47450190 100644
+--- a/forge-game/src/main/java/forge/game/GameEntity.java
++++ b/forge-game/src/main/java/forge/game/GameEntity.java
+@@ -412,4 +412,17 @@ public abstract class GameEntity implements GameObject, IIdentifiable {
+
+     public abstract Game getGame();
+     public abstract GameEntityView getView();
++
++    /** GameMemento verifies the stored field order once per runtime class.
++     * Compare by identity and value only. Contents are restored separately. */
++    protected final boolean matchesGameEntityUndo(Object[] r, long[] p) {
++        return name == r[99] && attachedCards == r[100] && counters == r[101]
++                && damageReceivedThisTurn == r[102] && damageReceivedLastTurn == r[103] && id == p[63];
++    }
++
++    /** Field order verified by GameMemento before this standalone capture. */
++    protected final void copyGameEntityUndo(Object[] r, long[] p) {
++        r[99] = name; r[100] = attachedCards; r[101] = counters; r[102] = damageReceivedThisTurn;
++        r[103] = damageReceivedLastTurn; p[63] = id;
++    }
+ }
+diff --git a/forge-game/src/main/java/forge/game/card/Card.java b/forge-game/src/main/java/forge/game/card/Card.java
+index a156b03c..c09212c1 100644
+--- a/forge-game/src/main/java/forge/game/card/Card.java
++++ b/forge-game/src/main/java/forge/game/card/Card.java
+@@ -148,20 +148,31 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
+     private final Table<Long, Long, CardTraitChanges> changedCardTraitsByText = FSnapshotTable.createTree(); // Layer 3 by Text Change
+     private final Table<Long, Long, ICardTraitChanges> changedCardTraits = FSnapshotTable.createTree(); // Layer 6
+
+-    // stores the card traits created by static abilities
+-    private final Table<StaticAbility, String, SpellAbility> storedSpellAbility = FSnapshotTable.createTree();
+-    private final Table<StaticAbility, String, Trigger> storedTrigger = FSnapshotTable.createTree();
+-    private final Table<StaticAbility, SpellAbility, SpellAbility> storedAbilityForTrigger = FSnapshotTable.createHash();
++    // Public, live storage also used by last-known copies.
+     private final Table<StaticAbility, String, ReplacementEffect> storedReplacementEffect = FSnapshotTable.createTree();
+-    private final Table<StaticAbility, String, StaticAbility> storedStaticAbility = FSnapshotTable.createTree();
+
+-    private final Table<StaticAbility, SpellAbility, SpellAbility> storedSpellAbililityByText = FSnapshotTable.createHash();
+-    private final Table<StaticAbility, String, SpellAbility> storedSpellAbililityGainedByText = FSnapshotTable.createTree();
+-    private final Table<StaticAbility, Trigger, Trigger> storedTriggerByText = FSnapshotTable.createHash();
+-    private final Table<StaticAbility, ReplacementEffect, ReplacementEffect> storedReplacementEffectByText = FSnapshotTable.createHash();
+-    private final Table<StaticAbility, StaticAbility, StaticAbility> storedStaticAbilityByText = FSnapshotTable.createHash();
++    // Private caches for granted abilities and text changes. Most cards
++    // never receive these traits. A single holder lets a snapshot taken
++    // before the first grant restore null. Later captures follow the
++    // holder's final tables and restore their contents in place.
++    private static final class StoredTraits implements java.io.Serializable {
++        private static final long serialVersionUID = 1L;
++        private final Table<StaticAbility, String, SpellAbility> storedSpellAbility = FSnapshotTable.createTree();
++        private final Table<StaticAbility, String, Trigger> storedTrigger = FSnapshotTable.createTree();
++        private final Table<StaticAbility, SpellAbility, SpellAbility> storedAbilityForTrigger = FSnapshotTable.createHash();
++        private final Table<StaticAbility, String, StaticAbility> storedStaticAbility = FSnapshotTable.createTree();
++        private final Table<StaticAbility, SpellAbility, SpellAbility> storedSpellAbililityByText = FSnapshotTable.createHash();
++        private final Table<StaticAbility, String, SpellAbility> storedSpellAbililityGainedByText = FSnapshotTable.createTree();
++        private final Table<StaticAbility, Trigger, Trigger> storedTriggerByText = FSnapshotTable.createHash();
++        private final Table<StaticAbility, ReplacementEffect, ReplacementEffect> storedReplacementEffectByText = FSnapshotTable.createHash();
++        private final Table<StaticAbility, StaticAbility, StaticAbility> storedStaticAbilityByText = FSnapshotTable.createHash();
++        private final Map<Triple<String, Long, Long>, KeywordInterface> storedKeywordByText = Maps.newHashMap();
++    }
+
+-    private final Map<Triple<String, Long, Long>, KeywordInterface> storedKeywordByText = Maps.newHashMap();
++    private StoredTraits storedTraits() {
++        if (storedTraits == null) storedTraits = new StoredTraits();
++        return storedTraits;
++    }
+
+     // x=timestamp y=StaticAbility id
+     private final Table<Long, Long, CardColor> changedCardColorsByText = FSnapshotTable.createTree(); // Layer 3 by Text Change
+@@ -581,6 +592,7 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
+     public void setOriginalStateAsFaceDown() {
+         // For Ertai's Meddling a morph spell
+         currentState = CardUtil.getFaceDownCharacteristic(this, CardStateName.Original);
++        forgetReplacementMisses();
+         states.put(CardStateName.Original, currentState);
+     }
+
+@@ -622,6 +634,7 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
+
+         currentStateName = state;
+         currentState = getState(state);
++        forgetReplacementMisses();
+         // CR 123.6c - name stickers apply to the name the object has now, face-down included
+         if (isStickered()) {
+             recomputeStickerName();
+@@ -662,11 +675,13 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
+     // use by CopyPermanent
+     public void setStates(Map<CardStateName, CardState> map) {
+         states.clear();
++        exposeReplacementInputs(); // bulk copy from a caller-provided map
+         states.putAll(map);
+     }
+
+     public final void addAlternateState(final CardStateName state, final boolean updateView) {
+         states.put(state, new CardState(this, state));
++        forgetReplacementMisses();
+         if (updateView) {
+             updateStateForView();
+         }
+@@ -3461,9 +3476,69 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
+         return currentState.hasSpellAbility(id);
+     }
+
++    // Derived from a fully validated replacement cache. Never arm this on
++    // a custom card or an alternate card's state. Counters can be changed
++    // through the exposed multiset, so check them on every negative hit.
++    private transient long replacementMisses;
++
++    // Proof for the merged list only. Modes, conditions, counters that
++    // grant hidden abilities and zone membership are always read live.
++    private transient volatile CardState validatedStatics;
++
++    final boolean hasValidatedStatics(CardState state) {
++        return validatedStatics == state;
++    }
++
++    final void validateStatics(CardState state) {
++        // Arm only after a full stamp check. As for replacement misses,
++        // a negative mask means mutable inputs escaped. Refuse split faces,
++        // clones, changed types, escaped tables and custom implementations.
++        if (replacementMisses >= 0 && currentState == state && state.getClass() == CardState.class
++                && getClass() == Card.class && hasPlainStaticState() && hasNoTraitChanges()) {
++            validatedStatics = state;
++        }
++    }
++
++    final void forgetStatics() {
++        if (validatedStatics != null) validatedStatics = null;
++    }
++
++    public final boolean missesReplacement(long bit) {
++        return (replacementMisses & bit) != 0 && !hasCounters();
++    }
++
++    final void rememberReplacementMisses(CardState state, long events) {
++        if (replacementMisses >= 0 && currentState == state && state.getClass() == CardState.class
++                && changedCardTraits.isEmpty() && changedCardTraitsByText.isEmpty()) {
++            replacementMisses = ~events & Long.MAX_VALUE;
++        }
++    }
++
++    // Replacement and static lists both depend on faces, types, cached
++    // keywords and traits. Restore also revokes both proofs before writing.
++    public final void forgetReplacementMisses() {
++        replacementMisses &= Long.MIN_VALUE;
++        forgetStatics();
++    }
++
++    // An external caller can retain the mutable map/table across restores.
++    // Use the full stamp checks permanently once it escapes.
++    private void exposeReplacementInputs() {
++        replacementMisses = Long.MIN_VALUE;
++        forgetStatics();
++    }
++
++    final Object traitVersion() { return FSnapshotTable.versionOf(changedCardTraits); }
++    final Object textTraitVersion() { return FSnapshotTable.versionOf(changedCardTraitsByText); }
++    final boolean hasNoTraitChanges() { return changedCardTraits.isEmpty() && changedCardTraitsByText.isEmpty(); }
++
+     // No split halves, type overrides, counter replacements, or copied faces.
+     final boolean hasPlainAbilityState() {
+-        return getClass() == Card.class && !hasCounters() && changedCardTypes.isEmpty() && clonedStates.isEmpty()
++        return getClass() == Card.class && !hasCounters() && hasPlainStaticState();
++    }
++
++    private boolean hasPlainStaticState() {
++        return changedCardTypes.isEmpty() && clonedStates.isEmpty()
+                 && !states.containsKey(CardStateName.LeftSplit) && !states.containsKey(CardStateName.RightSplit);
+     }
+
+@@ -4181,6 +4256,7 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
+             final long timestamp, final long staticId, final boolean updateView, final boolean cda) {
+         (cda ? changedCardTypesCharacterDefining : changedCardTypes).put(timestamp, staticId, new CardChangedType(
+                 addType, removeType, addAllCreatureTypes, remove));
++        forgetReplacementMisses();
+         updateTypeCache();
+         if (updateView) {
+             updateTypesForView();
+@@ -4318,6 +4394,7 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
+
+     public final void addCloneState(CardCloneStates states, final long timestamp) {
+         clonedStates.put(timestamp, states);
++        forgetReplacementMisses();
+         updateCloneState(true);
+         updateWorldTimestamp(timestamp);
+     }
+@@ -4368,11 +4445,13 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
+     }
+
+     public final Map<Long, CardCloneStates> getCloneStates() {
++        exposeReplacementInputs();
+         return clonedStates;
+     }
+
+     public final void setCloneStates(Map<Long, CardCloneStates> val) {
+         clonedStates.clear();
++        exposeReplacementInputs(); // bulk copy from a caller-provided map
+         clonedStates.putAll(val);
+         updateCloneState(true);
+     }
+@@ -4770,6 +4849,7 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
+     }
+
+     private List<PerpetualInterface> perpetual = new ArrayList<>();
++    private StoredTraits storedTraits;
+     public final boolean hasPerpetual() {
+         return !perpetual.isEmpty();
+     }
+@@ -4901,43 +4981,43 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
+     }
+
+     public final SpellAbility getSpellAbilityForStaticAbility(final String str, final StaticAbility stAb) {
+-        SpellAbility result = storedSpellAbility.get(stAb, str);
++        SpellAbility result = storedTraits().storedSpellAbility.get(stAb, str);
+         if (!canUseCachedTrait(result, stAb)) {
+             result = AbilityFactory.getAbility(str, this, stAb);
+             // apply text changes from the statics host
+             result.changeTextIntrinsic(stAb.getChangedTextColors(), stAb.getChangedTextTypes());
+             result.setIntrinsic(false);
+             result.setGrantorStatic(stAb);
+-            storedSpellAbility.put(stAb, str, result);
++            storedTraits().storedSpellAbility.put(stAb, str, result);
+         }
+         return result;
+     }
+
+     public final Trigger getTriggerForStaticAbility(final String str, final StaticAbility stAb) {
+-        Trigger result = storedTrigger.get(stAb, str);
++        Trigger result = storedTraits().storedTrigger.get(stAb, str);
+         if (!canUseCachedTrait(result, stAb)) {
+             result = TriggerHandler.parseTrigger(str, this, false, stAb);
+             // apply text changes from the statics host
+             result.changeTextIntrinsic(stAb.getChangedTextColors(), stAb.getChangedTextTypes());
+-            storedTrigger.put(stAb, str, result);
++            storedTraits().storedTrigger.put(stAb, str, result);
+         }
+         return result;
+     }
+
+     public final Trigger addTriggerForStaticAbility(final Trigger trig, final StaticAbility stAb) {
+         String str = trig.toString() + trig.getId();
+-        Trigger result = storedTrigger.get(stAb, str);
++        Trigger result = storedTraits().storedTrigger.get(stAb, str);
+         if (result == null) {
+             SpellAbility ab = null;
+             if (trig.hasParam("Execute") && trig.getOverridingAbility() != null) {
+-                ab = storedAbilityForTrigger.get(stAb, trig.getOverridingAbility());
++                ab = storedTraits().storedAbilityForTrigger.get(stAb, trig.getOverridingAbility());
+                 if (ab == null) {
+                     ab = trig.getOverridingAbility().copy(this, false);
+-                    storedAbilityForTrigger.put(stAb, trig.getOverridingAbility(), ab);
++                    storedTraits().storedAbilityForTrigger.put(stAb, trig.getOverridingAbility(), ab);
+                 }
+             }
+             result = trig.copy(this, false, false, ab);
+-            storedTrigger.put(stAb, str, result);
++            storedTraits().storedTrigger.put(stAb, str, result);
+         }
+         return result;
+     }
+@@ -4965,78 +5045,78 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
+     }
+
+     public final StaticAbility getStaticAbilityForStaticAbility(final String str, final StaticAbility stAb) {
+-        StaticAbility result = storedStaticAbility.get(stAb, str);
++        StaticAbility result = storedTraits().storedStaticAbility.get(stAb, str);
+         if (!canUseCachedTrait(result, stAb)) {
+             result = StaticAbility.create(str, this, stAb.getCardState(), false);
+             // apply text changes from the statics host
+             result.changeTextIntrinsic(stAb.getChangedTextColors(), stAb.getChangedTextTypes());
+-            storedStaticAbility.put(stAb, str, result);
++            storedTraits().storedStaticAbility.put(stAb, str, result);
+         }
+         return result;
+     }
+
+     public final SpellAbility getSpellAbilityForStaticAbilityByText(final SpellAbility sa, final StaticAbility stAb) {
+-        SpellAbility result = storedSpellAbililityByText.get(stAb, sa);
++        SpellAbility result = storedTraits().storedSpellAbililityByText.get(stAb, sa);
+         if (result == null) {
+             result = sa.copy(this, false);
+             result.setOriginalAbility(sa); // need to be set to get the Once Per turn Clause correct
+             result.setGrantorStatic(stAb);
+             result.setIntrinsic(true); // needs to be changed by CardTextChanges
+-            storedSpellAbililityByText.put(stAb, sa, result);
++            storedTraits().storedSpellAbililityByText.put(stAb, sa, result);
+         }
+         return result;
+     }
+
+     public final SpellAbility getSpellAbilityForStaticAbilityGainedByText(final String str, final StaticAbility stAb) {
+-        SpellAbility result = storedSpellAbililityGainedByText.get(stAb, str);
++        SpellAbility result = storedTraits().storedSpellAbililityGainedByText.get(stAb, str);
+         if (result == null) {
+             result = AbilityFactory.getAbility(str, this, stAb);
+             result.setIntrinsic(true); // needs to be affected by Text
+             result.setGrantorStatic(stAb);
+-            storedSpellAbililityGainedByText.put(stAb, str, result);
++            storedTraits().storedSpellAbililityGainedByText.put(stAb, str, result);
+         }
+         return result;
+     }
+
+     public final Trigger getTriggerForStaticAbilityByText(final Trigger tr, final StaticAbility stAb) {
+-        Trigger result = storedTriggerByText.get(stAb, tr);
++        Trigger result = storedTraits().storedTriggerByText.get(stAb, tr);
+         if (result == null) {
+             result = tr.copy(this, false);
+             result.setIntrinsic(true); // needs to be changed by CardTextChanges
+-            storedTriggerByText.put(stAb, tr, result);
++            storedTraits().storedTriggerByText.put(stAb, tr, result);
+         }
+         return result;
+     }
+
+     public final ReplacementEffect getReplacementEffectForStaticAbilityByText(final ReplacementEffect re, final StaticAbility stAb) {
+-        ReplacementEffect result = storedReplacementEffectByText.get(stAb, re);
++        ReplacementEffect result = storedTraits().storedReplacementEffectByText.get(stAb, re);
+         if (result == null) {
+             result = re.copy(this, false);
+             result.setIntrinsic(true); // needs to be changed by CardTextChanges
+-            storedReplacementEffectByText.put(stAb, re, result);
++            storedTraits().storedReplacementEffectByText.put(stAb, re, result);
+         }
+         return result;
+     }
+
+     public final StaticAbility getStaticAbilityForStaticAbilityByText(final StaticAbility st, final StaticAbility stAb) {
+-        StaticAbility result = storedStaticAbilityByText.get(stAb, st);
++        StaticAbility result = storedTraits().storedStaticAbilityByText.get(stAb, st);
+         if (result == null) {
+             result = st.copy(this, false);
+             result.setIntrinsic(true); // needs to be changed by CardTextChanges
+-            storedStaticAbilityByText.put(stAb, st, result);
++            storedTraits().storedStaticAbilityByText.put(stAb, st, result);
+         }
+         return result;
+     }
+
+     public final KeywordInterface getKeywordForStaticAbilityByText(final KeywordInterface ki, final StaticAbility stAb, long idx) {
+         Triple<String, Long, Long> triple = Triple.of(ki.getOriginal(), (long)stAb.getId(), idx);
+-        KeywordInterface result = storedKeywordByText.get(triple);
++        KeywordInterface result = storedTraits().storedKeywordByText.get(triple);
+         if (result == null) {
+             result = ki.copy(this, false);
+             result.setStatic(stAb);
+             result.setIdx(idx);
+             result.setIntrinsic(true);
+-            storedKeywordByText.put(triple, result);
++            storedTraits().storedKeywordByText.put(triple, result);
+         }
+         return result;
+     }
+@@ -5049,12 +5129,14 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
+     }
+
+     public final Table<Long, Long, CardTraitChanges> getChangedCardTraitsByText() {
++        exposeReplacementInputs();
+         return changedCardTraitsByText;
+     }
+     public final void setChangedCardTraitsByText(Table<Long, Long, CardTraitChanges> changes) {
+         changedCardTraitsByText.clear();
+         for (Table.Cell<Long, Long, CardTraitChanges> e : changes.cellSet()) {
+             changedCardTraitsByText.put(e.getRowKey(), e.getColumnKey(), e.getValue().copy(this, true));
++            forgetReplacementMisses();
+         }
+     }
+     public final void addChangedCardTraitsByText(Collection<SpellAbility> spells,
+@@ -5062,6 +5144,7 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
+         changedCardTraitsByText.put(timestamp, staticId, new CardTraitChanges(
+             spells, trigger, replacements, statics, e -> true
+         ));
++        forgetReplacementMisses();
+
+         // setting card traits via text, does overwrite any other word change effects?
+         this.changedTextColors.addEmpty(timestamp, staticId);
+@@ -5084,6 +5167,7 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
+     }
+     public final ICardTraitChanges addChangedCardTraits(ICardTraitChanges changes, long timestamp, long staticId, boolean updateView) {
+         changedCardTraits.put(timestamp, staticId, changes);
++        forgetReplacementMisses();
+         if (updateView) {
+             updateAbilityTextForView();
+         }
+@@ -5109,6 +5193,7 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
+     }
+
+     public final Table<Long, Long, ICardTraitChanges> getChangedCardTraits() {
++        exposeReplacementInputs();
+         return changedCardTraits;
+     }
+
+@@ -5116,6 +5201,7 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
+         changedCardTraits.clear();
+         for (Table.Cell<Long, Long, ICardTraitChanges> e : changes.cellSet()) {
+             changedCardTraits.put(e.getRowKey(), e.getColumnKey(), e.getValue().copy(this, true));
++            forgetReplacementMisses();
+         }
+     }
+
+@@ -7169,6 +7255,12 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
+     public final FCollectionView<StaticAbility> getStaticAbilities() {
+         return currentState.getStaticAbilities();
+     }
++
++    /** For loops guarded by checkConditions(mode). Recheck each candidate in order. */
++    public final Collection<StaticAbility> staticCandidates(final StaticAbilityMode mode) {
++        return currentState.staticCandidates(mode);
++    }
++
+     public final StaticAbility addStaticAbility(final String s) {
+         if (!s.trim().isEmpty()) {
+             final StaticAbility stAb = StaticAbility.create(s, this, currentState, true);
+@@ -7192,8 +7284,19 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
+     }
+
+     public final FCollectionView<StaticAbility> getHiddenStaticAbilities() {
++        return buildHiddenStaticAbilities(isInPlay() && isSuspected());
++    }
++
++    /** The overwhelmingly common empty case needs no private list for a scan. */
++    public final Collection<StaticAbility> hiddenStaticAbilitiesForScan() {
++        boolean suspected = isInPlay() && isSuspected();
++        if (!suspected && counterTypeKeywordStatic.isEmpty()) return java.util.Collections.emptyList();
++        return buildHiddenStaticAbilities(suspected);
++    }
++
++    private FCollectionView<StaticAbility> buildHiddenStaticAbilities(boolean suspected) {
+         FCollection<StaticAbility> result = new FCollection<>();
+-        if (this.isInPlay() && this.isSuspected()) {
++        if (suspected) {
+             result.add(suspectedStatic);
+         }
+         for (Map.Entry<CounterType, StaticAbility> e : this.counterTypeKeywordStatic.entrySet()) {
+@@ -8356,17 +8459,131 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
+         }
+
+         this.changedCardTypes.putAll(in.changedCardTypes);
++        forgetReplacementMisses();
+         this.changedCardTypesCharacterDefining.putAll(in.changedCardTypesCharacterDefining);
+         updateTypeCache();
+
+         this.changedCardNames.putAll(in.changedCardNames);
+-        setChangedCardTraits(in.getChangedCardTraits());
++        setChangedCardTraits(in.changedCardTraits);
+
+-        setChangedCardTraitsByText(in.getChangedCardTraitsByText());
++        setChangedCardTraitsByText(in.changedCardTraitsByText);
+         setChangedCardKeywordsByText(in.getChangedCardKeywordsByText());
+
+         for (Map.Entry<CounterType, StaticAbility> e : in.counterTypeKeywordStatic.entrySet()) {
+             this.counterTypeKeywordStatic.put(e.getKey(), e.getValue().copy(this, true));
+         }
+     }
++
++    /** GameMemento verifies the stored field order once per runtime class.
++     * Compare by identity and value only. Contents are restored separately. */
++    public final boolean matchesCardUndo(Object[] r, long[] p) {
++        return matchesGameEntityUndo(r, p) && game == r[0] && currentState == r[1]
++                && currentStateName == r[2] && gamePieceType == r[3] && castFrom == r[4] && castSA == r[5]
++                && hauntedBy == r[6] && devouredCards == r[7] && exploitedCards == r[8]
++                && delvedCards == r[9] && imprintedCards == r[10] && exiledCards == r[11]
++                && encodedCards == r[12] && gainControlTargets == r[13] && chosenCards == r[14]
++                && mergedCards == r[15] && mustBlockCards == r[16] && blockedThisTurn == r[17]
++                && blockedByThisTurn == r[18] && untilLeavesBattlefield == r[19] && encoding == r[20]
++                && cloneOrigin == r[21] && haunting == r[22] && effectSource == r[23]
++                && pairedWith == r[24] && meldedWith == r[25] && mergedTo == r[26]
++                && effectSourceAbility == r[27] && tokenSpawningAbility == r[28]
++                && entityAttachedTo == r[29] && changedCardKeywordsByWord == r[30] && mayPlay == r[31]
++                && flipResult == r[32] && storedRolls == r[33] && copiedPermanent == r[34]
++                && preparedEffect == r[35] && suspectedStatic == r[36] && manifestedSA == r[37]
++                && cloakedSA == r[38] && unlockedRooms == r[39] && unlockAbilities == r[40]
++                && crewedByThisTurn == r[41] && saddledByThisTurn == r[42] && phasedOut == r[43]
++                && exertedByPlayer == r[44] && detainedByPlayer == r[45] && targetedFromThisTurn == r[46]
++                && newPTText == r[47] && newPTCharacterDefining == r[48] && newPT == r[49]
++                && boostPT == r[50] && damageHistory == r[51] && damage == r[52]
++                && turnInController == r[53] && xManaCostPaidByColor == r[54] && owner == r[55]
++                && controller == r[56] && tempControllers == r[57] && originalText == r[58]
++                && text == r[59] && chosenType == r[60] && chosenType2 == r[61] && notedTypes == r[62]
++                && chosenColors == r[63] && markedColor == r[64] && chosenName == r[65]
++                && chosenNumber == r[66] && chosenPlayer == r[67] && promisedGift == r[68]
++                && protectingPlayer == r[69] && chosenEvenOdd == r[70] && chosenDirection == r[71]
++                && chosenMode == r[72] && currentRoom == r[73] && sector == r[74] && chosenSector == r[75]
++                && chosenMap == r[76] && exiledWith == r[77] && exiledBy == r[78] && exiledSA == r[79]
++                && goad == r[80] && leavePlayCommandList == r[81] && commandQueues == r[82]
++                && currentZone == r[83] && savedLastKnownZone == r[84] && combatLKI == r[85]
++                && overlayText == r[86] && numberTurnActivations == r[87] && numberGameActivations == r[88]
++                && numberAbilityResolved == r[89] && modeHistory == r[90]
++                && shieldCounterReplaceDamage == r[91] && shieldCounterReplaceDestroy == r[92]
++                && stunCounterReplaceUntap == r[93] && finalityCounterReplaceDying == r[94]
++                && stickers == r[95] && sheetStickers == r[96] && perpetual == r[97] && storedTraits == r[98]
++                && isCommander == (p[0] != 0) && canMoveToCommandZone == (p[1] != 0)
++                && startsGameInPlay == (p[2] != 0) && drawnThisTurn == (p[3] != 0)
++                && foughtThisTurn == (p[4] != 0) && enlistedThisCombat == (p[5] != 0)
++                && startedTheTurnUntapped == (p[6] != 0) && cameUnderControlSinceLastUpkeep == (p[7] != 0)
++                && tapped == (p[8] != 0) && tappedThisTurn == p[9] && sickness == (p[10] != 0)
++                && collectible == (p[11] != 0) && tokenCard == (p[12] != 0) && unearthed == (p[13] != 0)
++                && ringbearer == (p[14] != 0) && monstrous == (p[15] != 0) && harnessed == (p[16] != 0)
++                && renowned == (p[17] != 0) && solved == (p[18] != 0) && tributed == (p[19] != 0)
++                && foretold == (p[20] != 0) && foretoldCostByEffect == (p[21] != 0)
++                && plotted == (p[22] != 0) && specialized == (p[23] != 0) && timesCrewedThisTurn == p[24]
++                && saddled == (p[25] != 0) && timesSaddledThisTurn == p[26]
++                && visitedThisTurn == (p[27] != 0) && classLevel == p[28] && discarded == (p[29] != 0)
++                && surveilled == (p[30] != 0) && milled == (p[31] != 0) && flipped == (p[32] != 0)
++                && facedown == (p[33] != 0) && turnedFaceUpThisTurn == (p[34] != 0)
++                && backside == (p[35] != 0) && directlyPhasedOut == (p[36] != 0)
++                && wontPhaseInNormal == (p[37] != 0) && usedToPayCost == (p[38] != 0)
++                && isEmblem == (p[39] != 0) && isBoon == (p[40] != 0) && exertThisTurn == p[41]
++                && worldTimestamp == p[42] && bestowTimestamp == p[43] && transformedTimestamp == p[44]
++                && prototypeTimestamp == p[45] && mutatedTimestamp == p[46] && timesMutated == p[47]
++                && gameTimestamp == p[48] && layerTimestamp == p[49]
++                && hasBeenDealtDeathtouchDamage == (p[50] != 0)
++                && hasBeenDealtExcessDamageThisTurn == (p[51] != 0) && excessDamageThisTurnAmount == p[52]
++                && shieldCount == p[53] && regeneratedThisTurn == p[54] && turnInZone == p[55]
++                && controllerTimestamp == p[56] && sprocket == p[57] && lkiCMC == p[58]
++                && renderForUi == (p[59] != 0) && planeswalkerAbilityActivated == p[60]
++                && planeswalkerActivationLimitUsed == (p[61] != 0) && intensity == p[62];
++    }
++
++    /** Field order verified by GameMemento before this standalone capture. */
++    public final void copyCardUndo(Object[] r, long[] p) {
++        r[0] = game; r[1] = currentState; r[2] = currentStateName; r[3] = gamePieceType; r[4] = castFrom;
++        r[5] = castSA; r[6] = hauntedBy; r[7] = devouredCards; r[8] = exploitedCards; r[9] = delvedCards;
++        r[10] = imprintedCards; r[11] = exiledCards; r[12] = encodedCards; r[13] = gainControlTargets;
++        r[14] = chosenCards; r[15] = mergedCards; r[16] = mustBlockCards; r[17] = blockedThisTurn;
++        r[18] = blockedByThisTurn; r[19] = untilLeavesBattlefield; r[20] = encoding; r[21] = cloneOrigin;
++        r[22] = haunting; r[23] = effectSource; r[24] = pairedWith; r[25] = meldedWith; r[26] = mergedTo;
++        r[27] = effectSourceAbility; r[28] = tokenSpawningAbility; r[29] = entityAttachedTo;
++        r[30] = changedCardKeywordsByWord; r[31] = mayPlay; r[32] = flipResult; r[33] = storedRolls;
++        r[34] = copiedPermanent; r[35] = preparedEffect; r[36] = suspectedStatic; r[37] = manifestedSA;
++        r[38] = cloakedSA; r[39] = unlockedRooms; r[40] = unlockAbilities; r[41] = crewedByThisTurn;
++        r[42] = saddledByThisTurn; r[43] = phasedOut; r[44] = exertedByPlayer; r[45] = detainedByPlayer;
++        r[46] = targetedFromThisTurn; r[47] = newPTText; r[48] = newPTCharacterDefining; r[49] = newPT;
++        r[50] = boostPT; r[51] = damageHistory; r[52] = damage; r[53] = turnInController;
++        r[54] = xManaCostPaidByColor; r[55] = owner; r[56] = controller; r[57] = tempControllers;
++        r[58] = originalText; r[59] = text; r[60] = chosenType; r[61] = chosenType2; r[62] = notedTypes;
++        r[63] = chosenColors; r[64] = markedColor; r[65] = chosenName; r[66] = chosenNumber; r[67] = chosenPlayer;
++        r[68] = promisedGift; r[69] = protectingPlayer; r[70] = chosenEvenOdd; r[71] = chosenDirection;
++        r[72] = chosenMode; r[73] = currentRoom; r[74] = sector; r[75] = chosenSector; r[76] = chosenMap;
++        r[77] = exiledWith; r[78] = exiledBy; r[79] = exiledSA; r[80] = goad; r[81] = leavePlayCommandList;
++        r[82] = commandQueues; r[83] = currentZone; r[84] = savedLastKnownZone; r[85] = combatLKI;
++        r[86] = overlayText; r[87] = numberTurnActivations; r[88] = numberGameActivations;
++        r[89] = numberAbilityResolved; r[90] = modeHistory; r[91] = shieldCounterReplaceDamage;
++        r[92] = shieldCounterReplaceDestroy; r[93] = stunCounterReplaceUntap; r[94] = finalityCounterReplaceDying;
++        r[95] = stickers; r[96] = sheetStickers; r[97] = perpetual; r[98] = storedTraits;
++        p[0] = isCommander ? 1 : 0;
++        p[1] = canMoveToCommandZone ? 1 : 0; p[2] = startsGameInPlay ? 1 : 0; p[3] = drawnThisTurn ? 1 : 0;
++        p[4] = foughtThisTurn ? 1 : 0; p[5] = enlistedThisCombat ? 1 : 0; p[6] = startedTheTurnUntapped ? 1 : 0;
++        p[7] = cameUnderControlSinceLastUpkeep ? 1 : 0; p[8] = tapped ? 1 : 0; p[9] = tappedThisTurn;
++        p[10] = sickness ? 1 : 0; p[11] = collectible ? 1 : 0; p[12] = tokenCard ? 1 : 0; p[13] = unearthed ? 1 : 0;
++        p[14] = ringbearer ? 1 : 0; p[15] = monstrous ? 1 : 0; p[16] = harnessed ? 1 : 0; p[17] = renowned ? 1 : 0;
++        p[18] = solved ? 1 : 0; p[19] = tributed ? 1 : 0; p[20] = foretold ? 1 : 0;
++        p[21] = foretoldCostByEffect ? 1 : 0; p[22] = plotted ? 1 : 0; p[23] = specialized ? 1 : 0;
++        p[24] = timesCrewedThisTurn; p[25] = saddled ? 1 : 0; p[26] = timesSaddledThisTurn;
++        p[27] = visitedThisTurn ? 1 : 0; p[28] = classLevel; p[29] = discarded ? 1 : 0; p[30] = surveilled ? 1 : 0;
++        p[31] = milled ? 1 : 0; p[32] = flipped ? 1 : 0; p[33] = facedown ? 1 : 0;
++        p[34] = turnedFaceUpThisTurn ? 1 : 0; p[35] = backside ? 1 : 0; p[36] = directlyPhasedOut ? 1 : 0;
++        p[37] = wontPhaseInNormal ? 1 : 0; p[38] = usedToPayCost ? 1 : 0; p[39] = isEmblem ? 1 : 0;
++        p[40] = isBoon ? 1 : 0; p[41] = exertThisTurn; p[42] = worldTimestamp; p[43] = bestowTimestamp;
++        p[44] = transformedTimestamp; p[45] = prototypeTimestamp; p[46] = mutatedTimestamp; p[47] = timesMutated;
++        p[48] = gameTimestamp; p[49] = layerTimestamp; p[50] = hasBeenDealtDeathtouchDamage ? 1 : 0;
++        p[51] = hasBeenDealtExcessDamageThisTurn ? 1 : 0; p[52] = excessDamageThisTurnAmount; p[53] = shieldCount;
++        p[54] = regeneratedThisTurn; p[55] = turnInZone; p[56] = controllerTimestamp; p[57] = sprocket;
++        p[58] = lkiCMC; p[59] = renderForUi ? 1 : 0; p[60] = planeswalkerAbilityActivated;
++        p[61] = planeswalkerActivationLimitUsed ? 1 : 0; p[62] = intensity;
++        copyGameEntityUndo(r, p);
++    }
+ }
+diff --git a/forge-game/src/main/java/forge/game/card/CardState.java b/forge-game/src/main/java/forge/game/card/CardState.java
+index 459fa4f6..dae4a0a8 100644
+--- a/forge-game/src/main/java/forge/game/card/CardState.java
++++ b/forge-game/src/main/java/forge/game/card/CardState.java
+@@ -49,7 +49,6 @@ import forge.util.ITranslatable;
+ import forge.util.IterableUtil;
+ import forge.util.collect.FCollection;
+ import forge.util.collect.FCollectionView;
+-import forge.util.collect.FSnapshotTable;
+ import io.sentry.Breadcrumb;
+ import io.sentry.Sentry;
+
+@@ -170,6 +169,7 @@ public class CardState implements GameObject, IHasSVars, ITranslatable {
+
+     public void updateTypes() {
+         ownReplacementTypeFlags = -1;
++        if (card != null) card.forgetReplacementMisses();
+         this.changedType = getType().getTypeWithChanges(card.getChangedCardTypes());
+     }
+     public void updateTypesForView() {
+@@ -401,6 +401,7 @@ public class CardState implements GameObject, IHasSVars, ITranslatable {
+
+     public final void setCachedKeywords(final KeywordCollection col) {
+         cachedKeywords = col;
++        if (card != null) card.forgetReplacementMisses();
+     }
+
+     public final boolean hasKeyword(Keyword key) {
+@@ -708,7 +709,7 @@ public class CardState implements GameObject, IHasSVars, ITranslatable {
+     public final boolean hasNoTriggerSources() {
+         return triggers.isEmpty() && cachedKeywords.isEmpty()
+                 && card.getClass() == Card.class && getClass() == CardState.class
+-                && card.getChangedCardTraitsByText().isEmpty() && card.getChangedCardTraits().isEmpty()
++                && card.hasNoTraitChanges()
+                 && (getStateName() != CardStateName.Original
+                     || (!card.hasState(CardStateName.LeftSplit) && !card.hasState(CardStateName.RightSplit)));
+     }
+@@ -764,6 +765,21 @@ public class CardState implements GameObject, IHasSVars, ITranslatable {
+         }
+     }
+
++    // checkConditions(mode) starts with a membership test. Only a definite
++    // miss can skip the snapshot. An earlier predicate can change a later
++    // mode, and a caller-supplied Set may have observable contains calls.
++    final Collection<StaticAbility> staticCandidates(final StaticAbilityMode mode) {
++        final FCollection<StaticAbility> abilities = staticAbilitiesForRead();
++        for (int i = 0; i < abilities.size(); i++) {
++            final StaticAbility ability = abilities.get(i);
++            if (ability == null || ability.getClass() != StaticAbility.class
++                    || !(ability.getMode() instanceof java.util.EnumSet<?>) || ability.checkMode(mode)) {
++                return abilities.shareCopy();
++            }
++        }
++        return java.util.Collections.emptyList();
++    }
++
+     /** Test only mode membership. Conditions can depend on the player. */
+     public final boolean hasStaticMode(final StaticAbilityMode mode) {
+         final FCollection<StaticAbility> abilities = staticAbilitiesForRead();
+@@ -796,8 +812,11 @@ public class CardState implements GameObject, IHasSVars, ITranslatable {
+     }
+
+     private FCollection<StaticAbility> staticAbilitiesForRead() {
+-        final Object traits = FSnapshotTable.versionOf(card.getChangedCardTraits());
+-        final Object traitsByText = FSnapshotTable.versionOf(card.getChangedCardTraitsByText());
++        if (card.hasValidatedStatics(this)) {
++            return staticCache.value;
++        }
++        final Object traits = card.traitVersion();
++        final Object traitsByText = card.textTraitVersion();
+         if (traits == null || traitsByText == null) {
+             return buildStaticAbilities(); // unknown table implementation: never cache
+         }
+@@ -821,11 +840,15 @@ public class CardState implements GameObject, IHasSVars, ITranslatable {
+                 && cache.keywords == keywords && cache.removeIntrinsic == removeIntrinsic
+                 && cache.ownVersion == ownVersion
+                 && cache.leftVersion == leftVersion && cache.rightVersion == rightVersion) {
++            card.validateStatics(this);
+             return cache.value;
+         }
+
+         // the stamps above were taken before building, so a change during the build is caught on the next read
+         final FCollection<StaticAbility> result = buildStaticAbilities();
++        // A nested rules read during the build might have validated the
++        // old cache. The newly built list still needs its own stamp check.
++        card.forgetStatics();
+         staticCache = new StaticAbilitiesCache(result, traits, traitsByText, keywords, removeIntrinsic,
+                 ownVersion, leftVersion, rightVersion);
+         return result;
+@@ -877,11 +900,13 @@ public class CardState implements GameObject, IHasSVars, ITranslatable {
+     public final boolean addStaticAbility(StaticAbility stab) {
+         final boolean changed = staticAbilities.add(stab);
+         staticAbilitiesVersion++;
++        if (card != null) card.forgetStatics();
+         return changed;
+     }
+     public final boolean removeStaticAbility(StaticAbility stab) {
+         final boolean changed = staticAbilities.remove(stab);
+         staticAbilitiesVersion++;
++        if (card != null) card.forgetStatics();
+         return changed;
+     }
+
+@@ -908,16 +933,17 @@ public class CardState implements GameObject, IHasSVars, ITranslatable {
+                 && cache.keywords == cachedKeywords && cache.ownVersion == replacementEffectsStamp()
+                 && cache.leftVersion == -1 && cache.rightVersion == -1
+                 && card.hasPlainAbilityState()
+-                && cache.traits == FSnapshotTable.versionOf(card.getChangedCardTraits())
+-                && cache.traitsByText == FSnapshotTable.versionOf(card.getChangedCardTraitsByText())) {
++                && cache.traits == card.traitVersion()
++                && cache.traitsByText == card.textTraitVersion()) {
++            card.rememberReplacementMisses(this, cache.events);
+             return null;
+         }
+         return replacementEffectsFor(true, event);
+     }
+
+     private FCollectionView<ReplacementEffect> replacementEffectsFor(boolean rulesHost, ReplacementType event) {
+-        final Object traits = FSnapshotTable.versionOf(card.getChangedCardTraits());
+-        final Object traitsByText = FSnapshotTable.versionOf(card.getChangedCardTraitsByText());
++        final Object traits = card.traitVersion();
++        final Object traitsByText = card.textTraitVersion();
+         if (traits == null || traitsByText == null) {
+             return buildReplacementEffects(rulesHost); // unknown table implementation: never cache
+         }
+@@ -950,6 +976,7 @@ public class CardState implements GameObject, IHasSVars, ITranslatable {
+                 flags, ownVersion, leftVersion, rightVersion);
+         if (rulesHost) {
+             replacementCacheRules = fresh;
++            if (card != null) card.forgetReplacementMisses();
+         } else {
+             replacementCacheNoRules = fresh;
+         }
+@@ -1063,6 +1090,7 @@ public class CardState implements GameObject, IHasSVars, ITranslatable {
+     public boolean addReplacementEffect(final ReplacementEffect replacementEffect) {
+         final boolean changed = replacementEffects.add(replacementEffect);
+         replacementEffectsVersion++;
++        if (card != null) card.forgetReplacementMisses();
+         return changed;
+     }
+
+@@ -1210,6 +1238,7 @@ public class CardState implements GameObject, IHasSVars, ITranslatable {
+         }
+
+         replacementEffects.clear();
++        if (card != null) card.forgetReplacementMisses();
+         for (ReplacementEffect re : source.replacementEffects) {
+             if (re.isIntrinsic()) {
+                 ReplacementEffect reCopy = re.copy(card, lki);
+@@ -1218,19 +1247,24 @@ public class CardState implements GameObject, IHasSVars, ITranslatable {
+                     reCopy.setHasRun(true);
+                 }
+                 replacementEffects.add(reCopy);
++                if (card != null) card.forgetReplacementMisses();
+             }
+         }
+
+         replacementEffectsVersion++;
++        if (card != null) card.forgetReplacementMisses();
+         staticAbilities.clear();
+         for (StaticAbility sa : source.staticAbilities) {
+             if (sa.isIntrinsic()) {
+                 staticAbilities.add(sa.copy(card, lki));
++                if (card != null) card.forgetStatics();
+             }
+         }
+         staticAbilitiesVersion++;
++        if (card != null) card.forgetStatics();
+         if (lki) {
+             ownReplacementTypeFlags = -1;
++            if (card != null) card.forgetReplacementMisses();
+             this.changedType = source.changedType;
+             if (source.landAbility != null) {
+                 landAbility = source.landAbility.copy(card, true);
+@@ -1286,16 +1320,20 @@ public class CardState implements GameObject, IHasSVars, ITranslatable {
+         for (ReplacementEffect re : source.replacementEffects) {
+             if (re.isIntrinsic()) {
+                 replacementEffects.add(re.copy(card, lki));
++                if (card != null) card.forgetReplacementMisses();
+             }
+         }
+         replacementEffectsVersion++;
++        if (card != null) card.forgetReplacementMisses();
+
+         for (StaticAbility sa : source.staticAbilities) {
+             if (sa.isIntrinsic()) {
+                 staticAbilities.add(sa.copy(card, lki));
++                if (card != null) card.forgetStatics();
+             }
+         }
+         staticAbilitiesVersion++;
++        if (card != null) card.forgetStatics();
+     }
+
+     public CardState copy(final Card host, CardStateName name, final boolean lki) {
+@@ -1436,4 +1474,39 @@ public class CardState implements GameObject, IHasSVars, ITranslatable {
+         ColorSet color = getCard().getColor(this);
+         return color.hasRed() || color.hasWhite();
+     }
++
++    /** GameMemento verifies the stored field order once per runtime class.
++     * Compare by identity and value only. Contents are restored separately. */
++    public final boolean matchesCardStateUndo(Object[] r, long[] p) {
++        return name == r[0] && type == r[1] && changedType == r[2] && manaCost == r[3]
++                && perpetualAdjustedManaCost == r[4] && color == r[5] && oracleText == r[6]
++                && functionalVariantName == r[7] && flavorName == r[8] && basePowerString == r[9]
++                && baseToughnessString == r[10] && baseLoyalty == r[11] && baseDefense == r[12]
++                && intrinsicKeywords == r[13] && attractionLights == r[14] && triggers == r[15]
++                && replacementEffects == r[16] && staticAbilities == r[17] && staticCache == r[18]
++                && replacementCacheRules == r[19] && replacementCacheNoRules == r[20] && imageKey == r[21]
++                && sVars == r[22] && abilityForTrigger == r[23] && cachedKeywords == r[24]
++                && rarity == r[25] && setCode == r[26] && landAbility == r[27] && auraAbility == r[28]
++                && permanentAbility == r[29] && landManaAbilities == r[30] && loyaltyRep == r[31]
++                && defenseRep == r[32] && sagaRep == r[33] && adventureRep == r[34] && omenRep == r[35]
++                && vengeanceRep == r[36] && manifestUp == r[37] && cloakUp == r[38]
++                && landTraitChanges == r[39] && basePower == p[0] && baseToughness == p[1]
++                && staticAbilitiesVersion == p[2] && replacementEffectsVersion == p[3]
++                && ownReplacementTypeFlags == p[4];
++    }
++
++    /** Field order verified by GameMemento before this standalone capture. */
++    public final void copyCardStateUndo(Object[] r, long[] p) {
++        r[0] = name; r[1] = type; r[2] = changedType; r[3] = manaCost; r[4] = perpetualAdjustedManaCost;
++        r[5] = color; r[6] = oracleText; r[7] = functionalVariantName; r[8] = flavorName; r[9] = basePowerString;
++        r[10] = baseToughnessString; r[11] = baseLoyalty; r[12] = baseDefense; r[13] = intrinsicKeywords;
++        r[14] = attractionLights; r[15] = triggers; r[16] = replacementEffects; r[17] = staticAbilities;
++        r[18] = staticCache; r[19] = replacementCacheRules; r[20] = replacementCacheNoRules; r[21] = imageKey;
++        r[22] = sVars; r[23] = abilityForTrigger; r[24] = cachedKeywords; r[25] = rarity; r[26] = setCode;
++        r[27] = landAbility; r[28] = auraAbility; r[29] = permanentAbility; r[30] = landManaAbilities;
++        r[31] = loyaltyRep; r[32] = defenseRep; r[33] = sagaRep; r[34] = adventureRep; r[35] = omenRep;
++        r[36] = vengeanceRep; r[37] = manifestUp; r[38] = cloakUp; r[39] = landTraitChanges; p[0] = basePower;
++        p[1] = baseToughness; p[2] = staticAbilitiesVersion; p[3] = replacementEffectsVersion;
++        p[4] = ownReplacementTypeFlags;
++    }
+ }
+diff --git a/forge-game/src/main/java/forge/game/card/CardView.java b/forge-game/src/main/java/forge/game/card/CardView.java
+index f26c80b4..bb2e62c0 100644
+--- a/forge-game/src/main/java/forge/game/card/CardView.java
++++ b/forge-game/src/main/java/forge/game/card/CardView.java
+@@ -1173,6 +1173,17 @@ public class CardView extends GameEntityView {
+         set(TrackableProperty.CantHaveKeyword, keywords);
+     }
+
++    @Override
++    public boolean matchesViewUndo(Object[] refs, long[] prims) {
++        return zoneText == refs[0] && super.matchesViewUndo(refs, prims);
++    }
++
++    @Override
++    public void copyViewUndo(Object[] refs, long[] prims) {
++        refs[0] = zoneText;
++        super.copyViewUndo(refs, prims);
++    }
++
+     private String zoneText = "";
+     private String getZoneText() {
+         return zoneText;
+@@ -1539,6 +1550,17 @@ public class CardView extends GameEntityView {
+             set(TrackableProperty.Rarity, c.getRarity());
+         }
+
++        @Override
++        public boolean matchesViewUndo(Object[] refs, long[] prims) {
++            return foilIndexOverride == prims[0] && super.matchesViewUndo(refs, prims);
++        }
++
++        @Override
++        public void copyViewUndo(Object[] refs, long[] prims) {
++            prims[0] = foilIndexOverride;
++            super.copyViewUndo(refs, prims);
++        }
++
+         private int foilIndexOverride = -1;
+         public int getFoilIndex() {
+             if (foilIndexOverride >= 0) {
+diff --git a/forge-game/src/main/java/forge/game/replacement/ReplacementHandler.java b/forge-game/src/main/java/forge/game/replacement/ReplacementHandler.java
+index 917c456b..fe2e901a 100644
+--- a/forge-game/src/main/java/forge/game/replacement/ReplacementHandler.java
++++ b/forge-game/src/main/java/forge/game/replacement/ReplacementHandler.java
+@@ -55,6 +55,34 @@ import forge.util.Visitor;
+ public class ReplacementHandler {
+     private final Game game;
+
++    // Keep the live miss test in the zone loop so large libraries need
++    // no visitor dispatch per absent event. Only non-moves can use this
++    // shortcut. An entering or previous card may replace a live source.
++    private static final class SourceScan implements Visitor<Card> {
++        private final Visitor<Card> check;
++        private final long bit;
++
++        SourceScan(Visitor<Card> check, long bit) {
++            this.check = check;
++            this.bit = bit;
++        }
++
++        @Override public boolean visit(Card card) {
++            return card.missesReplacement(bit) || check.visit(card);
++        }
++
++        @Override public boolean visitAll(Iterable<? extends Card> objects) {
++            if (!(objects instanceof CardCollection cards)) return Visitor.super.visitAll(objects);
++            // Re-read the next index and size after each callback. A
++            // replacement can modify this zone or any subsequent source.
++            for (int i = 0; i < cards.size(); i++) {
++                Card card = cards.get(i);
++                if (!card.missesReplacement(bit) && !check.visit(card)) return false;
++            }
++            return true;
++        }
++    }
++
+     private Set<ReplacementEffect> hasRun = Sets.newHashSet();
+
+     // List of all replacement effect candidates for DamageDone event, in APNAP order
+@@ -115,9 +143,14 @@ public class ReplacementHandler {
+
+         final List<ReplacementEffect> possibleReplacers = Lists.newArrayList();
+
++        final long bit = event == null || event.ordinal() >= 63
++                ? 0 : 1L << event.ordinal();
+         // Round up Static replacement effects
+-        game.forEachCardInGame(crd -> {
++        final Visitor<Card> visitor = crd -> {
++            // An entering card can have different effects from its live
++            // counterpart. Check the proof on the actual first source.
+             Card c = preList == null ? crd : preList.get(crd);
++            final boolean miss = event == ReplacementType.Moved && c.missesReplacement(bit);
+
+             // only when not prelist
+             boolean noLKIstate = c != crd || event != ReplacementType.Moved || c.isImmutable() || runParams.get(AbilityKey.LastStateBattlefield) == null;
+@@ -127,7 +160,10 @@ public class ReplacementHandler {
+             final Card firstCard = c;
+             // Warm the live cache even on simultaneous moves, but avoid copying
+             // unrelated effects. A live miss cannot rule out a last-known hit.
+-            final FCollectionView<ReplacementEffect> firstEffects = c.getCurrentState().replacementCandidates(event);
++            // A validated miss replaces only this read. A simultaneous
++            // move must still consult the last battlefield below.
++            final FCollectionView<ReplacementEffect> firstEffects = miss ? null
++                    : c.getCurrentState().replacementCandidates(event);
+             if (noLKIstate && (firstEffects == null || firstEffects.isEmpty())) {
+                 return true;
+             }
+@@ -192,7 +228,9 @@ public class ReplacementHandler {
+                 }
+             }
+             return true;
+-        }, affectedCard != null && affectedCard.isInZone(ZoneType.Sideboard));
++        };
++        game.forEachCardInGame(event == ReplacementType.Moved || bit == 0 ? visitor
++                : new SourceScan(visitor, bit), affectedCard != null && affectedCard.isInZone(ZoneType.Sideboard));
+
+         if (affectedLKI != null) {
+             // need to set the Host Card there so it is not connected to LKI anymore?
+diff --git a/forge-game/src/main/java/forge/game/spellability/AbilitySub.java b/forge-game/src/main/java/forge/game/spellability/AbilitySub.java
+index 183b9a09..c2ab071f 100644
+--- a/forge-game/src/main/java/forge/game/spellability/AbilitySub.java
++++ b/forge-game/src/main/java/forge/game/spellability/AbilitySub.java
+@@ -41,6 +41,11 @@ public final class AbilitySub extends SpellAbility implements java.io.Serializab
+
+     private SpellAbility parent;
+
++    /** Called only after GameMemento verifies the complete field layout. */
++    public final boolean matchesSubUndo(Object[] r, long[] p) {
++        return parent == r[0] && matchesSpellAbilityUndo(r, p, 1, 0);
++    }
++
+     /**
+      * <p>
+      * Setter for the field <code>parent</code>.
+diff --git a/forge-game/src/main/java/forge/game/spellability/Spell.java b/forge-game/src/main/java/forge/game/spellability/Spell.java
+index 8fa346c7..cc067076 100644
+--- a/forge-game/src/main/java/forge/game/spellability/Spell.java
++++ b/forge-game/src/main/java/forge/game/spellability/Spell.java
+@@ -60,6 +60,11 @@ public abstract class Spell extends SpellAbility implements java.io.Serializable
+
+     private boolean castFaceDown = false;
+
++    /** Called only after GameMemento verifies the complete field layout. */
++    public final boolean matchesSpellUndo(Object[] r, long[] p) {
++        return castFaceDown == (p[0] != 0) && matchesSpellAbilityUndo(r, p, 0, 1);
++    }
++
+     public Spell(final Card sourceCard, final Cost abCost) {
+         super(sourceCard, abCost);
+
+diff --git a/forge-game/src/main/java/forge/game/spellability/SpellAbility.java b/forge-game/src/main/java/forge/game/spellability/SpellAbility.java
+index 30480a9f..8d9a618f 100644
+--- a/forge-game/src/main/java/forge/game/spellability/SpellAbility.java
++++ b/forge-game/src/main/java/forge/game/spellability/SpellAbility.java
+@@ -113,7 +113,35 @@ public abstract class SpellAbility extends CardTraitBase implements ISpellAbilit
+
+     private AlternativeCost altCost = null;
+     private EnumSet<OptionalCost> optionalCosts = EnumSet.noneOf(OptionalCost.class);
+-    private Table<Keyword, Pair<Long, Long>, Integer> optionalKeywordAmount = HashBasedTable.create();
++    // Shallow clones must still share first writes. Independent copies,
++    // including LKI, only need backing storage if a keyword has been paid.
++    public static final class KeywordAmounts extends ForwardingTable<Keyword, Pair<Long, Long>, Integer>
++            implements java.io.Serializable {
++        private static final long serialVersionUID = 1L;
++        private Table<Keyword, Pair<Long, Long>, Integer> values;
++
++        private KeywordAmounts() {}
++
++        private KeywordAmounts copy() {
++            final KeywordAmounts result = new KeywordAmounts();
++            if (!isEmpty()) result.values = HashBasedTable.create(values);
++            return result;
++        }
++
++        @Override protected Table<Keyword, Pair<Long, Long>, Integer> delegate() {
++            if (values == null) values = HashBasedTable.create();
++            return values;
++        }
++
++        @Override public boolean isEmpty() { return values == null || values.isEmpty(); }
++        @Override public int size() { return values == null ? 0 : values.size(); }
++        @Override public void clear() { if (values != null) values.clear(); }
++        @Override public boolean containsRow(Object key) { return values != null && values.containsRow(key); }
++        @Override public boolean contains(Object r, Object c) { return values != null && values.contains(r, c); }
++        @Override public Integer get(Object r, Object c) { return values == null ? null : values.get(r, c); }
++    }
++
++    private KeywordAmounts optionalKeywordAmount = new KeywordAmounts();
+
+     private boolean aftermath = false;
+
+@@ -132,9 +160,56 @@ public abstract class SpellAbility extends CardTraitBase implements ISpellAbilit
+     private List<Mana> payingMana = Lists.newArrayList();
+     private List<SpellAbility> paidAbilities = Lists.newArrayList();
+     private Integer xManaCostPaid = null;
+-    private TreeBasedTable<String, Boolean, CardCollection> paidLists = TreeBasedTable.create();
+-    private EnumMap<AbilityKey, Object> triggeringObjects = AbilityKey.newMap();
+-    private EnumMap<AbilityKey, Object> replacingObjects = AbilityKey.newMap();
++    // Preserve sharing by a shallow clone, but allocate the payment table
++    // only on use. A normal ability copy installs an independent holder.
++    public static final class PaidLists extends ForwardingTable<String, Boolean, CardCollection>
++            implements java.io.Serializable {
++        private static final long serialVersionUID = 1L;
++        private TreeBasedTable<String, Boolean, CardCollection> table;
++
++        private PaidLists() {}
++        @Override public boolean isEmpty() { return table == null || table.isEmpty(); }
++        @Override public int size() { return table == null ? 0 : table.size(); }
++        @Override protected TreeBasedTable<String, Boolean, CardCollection> delegate() {
++            if (table == null) table = TreeBasedTable.create();
++            return table;
++        }
++    }
++    private PaidLists paidLists = new PaidLists();
++    // A new EnumMap reserves a slot for every AbilityKey. Most abilities
++    // never use these maps, especially on last-known copies. Keep a holder
++    // so shallow clones (and LKI replacement parameters) still share writes
++    // even when the first write happens after copying.
++    public static final class AbilityObjects extends com.google.common.collect.ForwardingMap<AbilityKey, Object>
++            implements java.io.Serializable {
++        private static final long serialVersionUID = 1L;
++        private EnumMap<AbilityKey, Object> values;
++
++        private AbilityObjects() {}
++
++        private AbilityObjects(final Map<AbilityKey, Object> source) {
++            if (!source.isEmpty()) values = AbilityKey.newMap(source);
++        }
++
++        private AbilityObjects copy() {
++            return values == null ? new AbilityObjects() : new AbilityObjects(values);
++        }
++
++        @Override public int size() { return values == null ? 0 : values.size(); }
++        @Override public boolean isEmpty() { return values == null || values.isEmpty(); }
++
++        @Override protected EnumMap<AbilityKey, Object> delegate() {
++            if (values == null) values = AbilityKey.newMap();
++            return values;
++        }
++
++        @Override public Object get(final Object key) {
++            return values == null ? null : values.get(key);
++        }
++    }
++
++    private AbilityObjects triggeringObjects = new AbilityObjects();
++    private AbilityObjects replacingObjects = new AbilityObjects();
+     private final Supplier<List<String>> pipsToReduce = Suppliers.memoize(ArrayList::new);
+     private List<AbilitySub> chosenList = null;
+     private final Supplier<CardCollection> tappedForConvoke = Suppliers.memoize(CardCollection::new);
+@@ -941,64 +1016,71 @@ public abstract class SpellAbility extends CardTraitBase implements ISpellAbilit
+
+     // Combined PaidLists
+     public TreeBasedTable<String, Boolean, CardCollection> getPaidHash() {
+-        return paidLists;
++        return paidLists.delegate();
+     }
+     public void setPaidHash(final TreeBasedTable<String, Boolean, CardCollection> hash) {
+-        paidLists = TreeBasedTable.create(hash);
++        PaidLists copy = new PaidLists();
++        // Keep custom comparators even when their source table is empty.
++        Object natural = com.google.common.collect.Ordering.natural();
++        if (!hash.isEmpty() || hash.rowComparator() != natural || hash.columnComparator() != natural) {
++            copy.table = TreeBasedTable.create(hash);
++        }
++        paidLists = copy;
+     }
+
+     // use if it doesn't matter if payment was caused by extrinsic cost modifier
+     public Iterable<Card> getPaidList(final String str) {
+-        return Iterables.concat(paidLists.row(str).values());
++        return Iterables.concat(paidLists.delegate().row(str).values());
+     }
+
+     public CardCollection getPaidList(final String str, final boolean intrinsic) {
+-        return paidLists.get(str, intrinsic);
++        return paidLists.table == null ? null : paidLists.table.get(str, intrinsic);
+     }
+
+     public void addCostToHashList(final Card c, final String str, final boolean intrinsic) {
+-        if (!paidLists.contains(str, intrinsic)) {
+-            paidLists.put(str, intrinsic, new CardCollection());
++        final TreeBasedTable<String, Boolean, CardCollection> payments = paidLists.delegate();
++        if (!payments.contains(str, intrinsic)) {
++            payments.put(str, intrinsic, new CardCollection());
+         }
+-        paidLists.get(str, intrinsic).add(c);
++        payments.get(str, intrinsic).add(c);
+     }
+
+     public void resetPaidHash() {
+-        paidLists.clear();
++        if (paidLists.table != null) paidLists.table.clear();
+     }
+
+     public Map<AbilityKey, Object> getTriggeringObjects() {
+-        return triggeringObjects;
++        return triggeringObjects.delegate();
+     }
+     public void setTriggeringObjects(final Map<AbilityKey, Object> triggeredObjects) {
+-        triggeringObjects = AbilityKey.newMap(triggeredObjects);
++        triggeringObjects = new AbilityObjects(triggeredObjects);
+     }
+     public Object getTriggeringObject(final AbilityKey type) {
+         return triggeringObjects.get(type);
+     }
+     public void setTriggeringObject(final AbilityKey type, final Object o) {
+-        triggeringObjects.put(type, o);
++        triggeringObjects.delegate().put(type, o);
+     }
+
+     public boolean hasTriggeringObject(final AbilityKey type) {
+-        return triggeringObjects.containsKey(type);
++        return triggeringObjects.values != null && triggeringObjects.values.containsKey(type);
+     }
+     public void resetTriggeringObjects() {
+-        triggeringObjects = AbilityKey.newMap();
++        triggeringObjects = new AbilityObjects();
+     }
+
+     public Map<AbilityKey, Object> getReplacingObjects() {
+-        return replacingObjects;
++        return replacingObjects.delegate();
+     }
+     public Object getReplacingObject(final AbilityKey type) {
+         return replacingObjects.get(type);
+     }
+
+     public void setReplacingObject(final AbilityKey type, final Object o) {
+-        replacingObjects.put(type, o);
++        replacingObjects.delegate().put(type, o);
+     }
+     public void setReplacingObjects(final Map<AbilityKey, Object> repParams) {
+-        replacingObjects = AbilityKey.newMap(repParams);
++        replacingObjects = new AbilityObjects(repParams);
+     }
+     public void setReplacingObjectsFrom(final Map<AbilityKey, Object> repParams, final AbilityKey... types) {
+         for (AbilityKey type : types) {
+@@ -1251,9 +1333,9 @@ public abstract class SpellAbility extends CardTraitBase implements ISpellAbilit
+             // always set this to false, it is only set in CopyEffect
+             clone.mayChooseNewTargets = false;
+
+-            clone.triggeringObjects = AbilityKey.newMap(this.triggeringObjects);
++            clone.triggeringObjects = triggeringObjects.copy();
+             if (!lki) {
+-                clone.replacingObjects = AbilityKey.newMap();
++                clone.replacingObjects = new AbilityObjects();
+             }
+
+             clone.setPayCosts(getPayCosts() == Cost.Zero ? Cost.Zero : getPayCosts().copy());
+@@ -1261,7 +1343,7 @@ public abstract class SpellAbility extends CardTraitBase implements ISpellAbilit
+                 clone.manaPart = new AbilityManaPart(clone, mapParams);
+             }
+
+-            clone.optionalKeywordAmount = HashBasedTable.create(optionalKeywordAmount);
++            clone.optionalKeywordAmount = optionalKeywordAmount.copy();
+
+             // need to copy the damage tables
+             if (damageMap != null) {
+@@ -1279,7 +1361,18 @@ public abstract class SpellAbility extends CardTraitBase implements ISpellAbilit
+
+             clone.payingMana = Lists.newArrayList(payingMana);
+             clone.paidAbilities = Lists.newArrayList();
+-            clone.setPaidHash(getPaidHash());
++            // Copying an untouched payment holder must not materialize a
++            // table on the source that every subsequent branch has to check.
++            // Only these exact classes inherit both payment accessors.
++            // Wrappers and subclasses keep both virtual calls.
++            final Class<?> type = getClass();
++            if (paidLists.table == null && clone.getClass() == type
++                    && (type == LandAbility.class || type == SpellPermanent.class || type == AbilitySub.class
++                    || type == forge.game.ability.AbilityApiBased.class || type == forge.game.ability.SpellApiBased.class)) {
++                clone.paidLists = new PaidLists();
++            } else {
++                clone.setPaidHash(getPaidHash());
++            }
+
+             if (usesTargeting()) {
+                 // the targets need to be cloned, otherwise they might be cleared
+@@ -2667,6 +2760,7 @@ public abstract class SpellAbility extends CardTraitBase implements ISpellAbilit
+         return Objects.requireNonNullElse(this.optionalKeywordAmount.get(kw.getKeyword(), Pair.of(kw.getIdx(), staticId)), 0);
+     }
+     public int getOptionalKeywordAmount(Keyword kw) {
++        if (kw != null && optionalKeywordAmount.isEmpty()) return 0;
+         return this.optionalKeywordAmount.row(kw).values().stream().mapToInt(i->i).sum();
+     }
+     public void setOptionalKeywordAmount(KeywordInterface kw, int amount) {
+@@ -2697,4 +2791,35 @@ public abstract class SpellAbility extends CardTraitBase implements ISpellAbilit
+         }
+         maxWaterbend = AbilityUtils.calculateAmount(getHostCard(), cost.getMaxWaterbend(), this);
+     }
++
++    /** GameMemento verifies the stored field order once per runtime class.
++     * Compare by identity and value only. Contents are restored separately. */
++    public final boolean matchesSpellAbilityUndo(Object[] r, long[] p) {
++        return matchesSpellAbilityUndo(r, p, 0, 0);
++    }
++
++    // The subclass fields, if present, precede the inherited fields in
++    // both snapshot arrays. Never rotate or copy them during rollback.
++    protected final boolean matchesSpellAbilityUndo(Object[] r, long[] p, int ref, int prim) {
++        return matchesCardTraitBaseUndo(r, p, ref, prim) && originalDescription == r[ref] && description == r[ref + 1]
++                && originalStackDescription == r[ref + 2] && stackDescription == r[ref + 3] && activatingPlayer == r[ref + 4]
++                && targetingPlayer == r[ref + 5] && choosingPlayer == r[ref + 6] && controlledByPlayer == r[ref + 7]
++                && manaCostBeingPaid == r[ref + 8] && grantorOriginal == r[ref + 9] && grantorStatic == r[ref + 10]
++                && splicedCards == r[ref + 11] && triggerObj == r[ref + 12] && replacementEffect == r[ref + 13]
++                && altCost == r[ref + 14] && optionalCosts == r[ref + 15] && optionalKeywordAmount == r[ref + 16]
++                && payCosts == r[ref + 17] && restrictions == r[ref + 18] && conditions == r[ref + 19] && subAbility == r[ref + 20]
++                && additionalAbilities == r[ref + 21] && additionalAbilityLists == r[ref + 22] && api == r[ref + 23]
++                && payingMana == r[ref + 24] && paidAbilities == r[ref + 25] && xManaCostPaid == r[ref + 26]
++                && paidLists == r[ref + 27] && triggeringObjects == r[ref + 28] && replacingObjects == r[ref + 29]
++                && chosenList == r[ref + 30] && sacrificedAsOffering == r[ref + 31] && sacrificedAsEmerge == r[ref + 32]
++                && maxWaterbend == r[ref + 33] && manaPart == r[ref + 34] && targetRestrictions == r[ref + 35]
++                && targetChosen == r[ref + 36] && dividedValue == r[ref + 37] && view == r[ref + 38] && mayPlay == r[ref + 39]
++                && lastStateBattlefield == r[ref + 40] && lastStateGraveyard == r[ref + 41] && damageMap == r[ref + 42]
++                && preventMap == r[ref + 43] && counterTable == r[ref + 44] && changeZoneTable == r[ref + 45]
++                && loseLifeMap == r[ref + 46] && name == r[ref + 47] && id == p[prim] && spentPhyrexian == p[prim + 1]
++                && paidLifeAmount == p[prim + 2] && basicSpell == (p[prim + 3] != 0) && optionalTrigger == (p[prim + 4] != 0)
++                && aftermath == (p[prim + 5] != 0) && skip == (p[prim + 6] != 0) && undoable == (p[prim + 7] != 0)
++                && isCopied == (p[prim + 8] != 0) && mayChooseNewTargets == (p[prim + 9] != 0)
++                && isCastFromPlayEffect == (p[prim + 10] != 0);
++    }
+ }
+diff --git a/forge-game/src/main/java/forge/game/spellability/SpellAbilityVariables.java b/forge-game/src/main/java/forge/game/spellability/SpellAbilityVariables.java
+index cd16bca7..f65b5be3 100644
+--- a/forge-game/src/main/java/forge/game/spellability/SpellAbilityVariables.java
++++ b/forge-game/src/main/java/forge/game/spellability/SpellAbilityVariables.java
+@@ -826,4 +826,62 @@ public class SpellAbilityVariables implements Cloneable {
+     public void setClassLevelOperator(String op) {
+         classLevelOperator = op;
+     }
++
++    /** Only used after the memento verifies the complete field layout.
++     * The referenced containers are still visited by its traversal. */
++    public final Object[] copyUndoReferences() {
++        return new Object[] {
++                zone, phases, gameTypes,
++                activator, limitToCheck, gameLimitToCheck,
++                isPresent, isPresent2, presentCompare,
++                presentCompare2, presentDefined, presentDefined2,
++                playerDefined, playerContains, presentZones,
++                sVarToCheck, sVarToCheck2, sVarOperator,
++                sVarOperator2, sVarOperand, sVarOperand2,
++                lifeTotal, lifeAmount, noDifferentColors,
++                manaSpent, manaNotSpent, chosenColors,
++                targetValidTargeting, classLevel, classLevelOperator
++        };
++    }
++
++    public final long[] copyUndoFlags() {
++        return new long[] {
++                firstCombatOnly ? 1 : 0, afterBlockersOnly ? 1 : 0, sorcerySpeed ? 1 : 0,
++                instantSpeed ? 1 : 0, opponentTurn ? 1 : 0, playerTurn ? 1 : 0,
++                threshold ? 1 : 0, metalcraft ? 1 : 0, delirium ? 1 : 0,
++                hellbent ? 1 : 0, revolt ? 1 : 0, blessing ? 1 : 0,
++                enduringStory ? 1 : 0, solved ? 1 : 0, targetsSingleTarget ? 1 : 0,
++                kicked ? 1 : 0, kicked1 ? 1 : 0, kicked2 ? 1 : 0,
++                altCostPaid ? 1 : 0, optionalCostPaid ? 1 : 0, optionalBoolean ? 1 : 0,
++                surgeCostPaid ? 1 : 0, bargain ? 1 : 0, teamwork ? 1 : 0,
++                foretold ? 1 : 0
++        };
++    }
++
++    /** Exact comparison for the common unchanged case during rollback. The
++     * memento verifies this layout once. A mismatch uses its normal writer,
++     * and all mutable collections are still visited and restored separately. */
++    public final boolean matchesUndoFields(Object[] refs, long[] flags) {
++        return
++                zone == refs[0] && phases == refs[1] && gameTypes == refs[2] && activator == refs[3]
++                && limitToCheck == refs[4] && gameLimitToCheck == refs[5] && isPresent == refs[6]
++                && isPresent2 == refs[7] && presentCompare == refs[8] && presentCompare2 == refs[9]
++                && presentDefined == refs[10] && presentDefined2 == refs[11] && playerDefined == refs[12]
++                && playerContains == refs[13] && presentZones == refs[14] && sVarToCheck == refs[15]
++                && sVarToCheck2 == refs[16] && sVarOperator == refs[17] && sVarOperator2 == refs[18]
++                && sVarOperand == refs[19] && sVarOperand2 == refs[20] && lifeTotal == refs[21]
++                && lifeAmount == refs[22] && noDifferentColors == refs[23] && manaSpent == refs[24]
++                && manaNotSpent == refs[25] && chosenColors == refs[26] && targetValidTargeting == refs[27]
++                && classLevel == refs[28] && classLevelOperator == refs[29] && firstCombatOnly == (flags[0] != 0)
++                && afterBlockersOnly == (flags[1] != 0) && sorcerySpeed == (flags[2] != 0)
++                && instantSpeed == (flags[3] != 0) && opponentTurn == (flags[4] != 0)
++                && playerTurn == (flags[5] != 0) && threshold == (flags[6] != 0) && metalcraft == (flags[7] != 0)
++                && delirium == (flags[8] != 0) && hellbent == (flags[9] != 0) && revolt == (flags[10] != 0)
++                && blessing == (flags[11] != 0) && enduringStory == (flags[12] != 0) && solved == (flags[13] != 0)
++                && targetsSingleTarget == (flags[14] != 0) && kicked == (flags[15] != 0)
++                && kicked1 == (flags[16] != 0) && kicked2 == (flags[17] != 0) && altCostPaid == (flags[18] != 0)
++                && optionalCostPaid == (flags[19] != 0) && optionalBoolean == (flags[20] != 0)
++                && surgeCostPaid == (flags[21] != 0) && bargain == (flags[22] != 0) && teamwork == (flags[23] != 0)
++                && foretold == (flags[24] != 0);
++    }
+ }
+diff --git a/forge-game/src/main/java/forge/game/spellability/SpellAbilityView.java b/forge-game/src/main/java/forge/game/spellability/SpellAbilityView.java
+index b914aadc..f29be553 100644
+--- a/forge-game/src/main/java/forge/game/spellability/SpellAbilityView.java
++++ b/forge-game/src/main/java/forge/game/spellability/SpellAbilityView.java
+@@ -29,7 +29,7 @@ public class SpellAbilityView extends TrackableObject implements IHasCardView {
+         this(sa, sa.getHostCard() == null || sa.getHostCard().getGame() == null ? null : sa.getHostCard().getGame().getTracker());
+     }
+     SpellAbilityView(final SpellAbility sa, Tracker tracker) {
+-        super(sa.getId(), tracker);
++        super(sa.getId(), tracker, tracker == null);
+         updateHostCard(sa);
+         updateDescription(sa);
+         updatePromptIfOnlyPossibleAbility(sa);
+diff --git a/forge-game/src/main/java/forge/game/spellability/TargetChoices.java b/forge-game/src/main/java/forge/game/spellability/TargetChoices.java
+index ab1de696..98de50e8 100644
+--- a/forge-game/src/main/java/forge/game/spellability/TargetChoices.java
++++ b/forge-game/src/main/java/forge/game/spellability/TargetChoices.java
+@@ -137,6 +137,13 @@ public class TargetChoices extends ForwardingList<GameObject> implements Cloneab
+         tc.cardControllers.putAll(cardControllers);
+         return tc;
+     }
++    @Override
++    public boolean isEmpty() {
++        // The ordinary target list is the delegate. Subclasses can
++        // override delegate(), so retain Guava's dispatch for them.
++        return getClass() == TargetChoices.class ? targets.isEmpty() : super.isEmpty();
++    }
++
+     @Override
+     protected List<GameObject> delegate() {
+         return targets;
+diff --git a/forge-game/src/main/java/forge/game/staticability/StaticAbility.java b/forge-game/src/main/java/forge/game/staticability/StaticAbility.java
+index c5eaf7f0..1b1cf647 100644
+--- a/forge-game/src/main/java/forge/game/staticability/StaticAbility.java
++++ b/forge-game/src/main/java/forge/game/staticability/StaticAbility.java
+@@ -300,7 +300,7 @@ public class StaticAbility extends CardTraitBase implements IIdentifiable, Clone
+     private boolean shouldApplyContinuousAbility(final StaticAbilityLayer layer, final boolean previousRun) {
+         return layers.contains(layer) && checkConditions(StaticAbilityMode.Continuous) && ( previousRun ||
+                 getHostCard().getStaticAbilities().contains(this) ||
+-                getHostCard().getHiddenStaticAbilities().contains(this));
++                getHostCard().hiddenStaticAbilitiesForScan().contains(this));
+     }
+
+     public final Cost getAttackCost(final Card attacker, final GameEntity target, final List<Card> attackersWithOptionalCost) {
+diff --git a/forge-game/src/main/java/forge/game/staticability/StaticAbilityAssignCombatDamageAsUnblocked.java b/forge-game/src/main/java/forge/game/staticability/StaticAbilityAssignCombatDamageAsUnblocked.java
+index acb4103c..63fd1a6a 100644
+--- a/forge-game/src/main/java/forge/game/staticability/StaticAbilityAssignCombatDamageAsUnblocked.java
++++ b/forge-game/src/main/java/forge/game/staticability/StaticAbilityAssignCombatDamageAsUnblocked.java
+@@ -13,7 +13,7 @@ public class StaticAbilityAssignCombatDamageAsUnblocked {
+     public static boolean assignCombatDamageAsUnblocked(final Card card, final boolean optional)  {
+         final Game game = card.getGame();
+         for (final Card ca : game.getCardsIn(ZoneType.STATIC_ABILITIES_SOURCE_ZONES)) {
+-            for (final StaticAbility stAb : ca.getStaticAbilities()) {
++            for (final StaticAbility stAb : ca.staticCandidates(StaticAbilityMode.AssignCombatDamageAsUnblocked)) {
+                 if (!stAb.checkConditions(StaticAbilityMode.AssignCombatDamageAsUnblocked)) {
+                     continue;
+                 }
+diff --git a/forge-game/src/main/java/forge/game/staticability/StaticAbilityCantBeCast.java b/forge-game/src/main/java/forge/game/staticability/StaticAbilityCantBeCast.java
+index 4b49cb67..212c5c96 100644
+--- a/forge-game/src/main/java/forge/game/staticability/StaticAbilityCantBeCast.java
++++ b/forge-game/src/main/java/forge/game/staticability/StaticAbilityCantBeCast.java
+@@ -40,7 +40,7 @@ public class StaticAbilityCantBeCast {
+         final CardCollection allp = new CardCollection(game.getCardsIn(ZoneType.STATIC_ABILITIES_SOURCE_ZONES));
+         allp.add(card);
+         for (final Card ca : allp) {
+-            for (final StaticAbility stAb : ca.getStaticAbilities()) {
++            for (final StaticAbility stAb : ca.staticCandidates(StaticAbilityMode.CantBeCast)) {
+                 if (!stAb.checkConditions(StaticAbilityMode.CantBeCast)) {
+                     continue;
+                 }
+@@ -58,7 +58,7 @@ public class StaticAbilityCantBeCast {
+         }
+         final Game game = activator.getGame();
+         for (final Card ca : game.getCardsIn(ZoneType.STATIC_ABILITIES_SOURCE_ZONES)) {
+-            for (final StaticAbility stAb : ca.getStaticAbilities()) {
++            for (final StaticAbility stAb : ca.staticCandidates(StaticAbilityMode.CantBeActivated)) {
+                 if (!stAb.checkConditions(StaticAbilityMode.CantBeActivated)) {
+                     continue;
+                 }
+@@ -73,7 +73,7 @@ public class StaticAbilityCantBeCast {
+     public static boolean cantPlayLandAbility(final SpellAbility spell, final Card card, final Player activator) {
+         final Game game = activator.getGame();
+         for (final Card ca : game.getCardsIn(ZoneType.STATIC_ABILITIES_SOURCE_ZONES)) {
+-            for (final StaticAbility stAb : ca.getStaticAbilities()) {
++            for (final StaticAbility stAb : ca.staticCandidates(StaticAbilityMode.CantPlayLand)) {
+                 if (!stAb.checkConditions(StaticAbilityMode.CantPlayLand)) {
+                     continue;
+                 }
+diff --git a/forge-game/src/main/java/forge/game/staticability/StaticAbilityCantPreventDamage.java b/forge-game/src/main/java/forge/game/staticability/StaticAbilityCantPreventDamage.java
+index 5734a0f0..dceb6adb 100644
+--- a/forge-game/src/main/java/forge/game/staticability/StaticAbilityCantPreventDamage.java
++++ b/forge-game/src/main/java/forge/game/staticability/StaticAbilityCantPreventDamage.java
+@@ -10,7 +10,7 @@ public class StaticAbilityCantPreventDamage {
+         CardCollection list = new CardCollection(source.getGame().getCardsIn(ZoneType.STATIC_ABILITIES_SOURCE_ZONES));
+         list.add(source);
+         for (final Card ca : list) {
+-            for (final StaticAbility stAb : ca.getStaticAbilities()) {
++            for (final StaticAbility stAb : ca.staticCandidates(StaticAbilityMode.CantPreventDamage)) {
+                 if (!stAb.checkConditions(StaticAbilityMode.CantPreventDamage)) {
+                     continue;
+                 }
+diff --git a/forge-game/src/main/java/forge/game/staticability/StaticAbilityCantRegenerate.java b/forge-game/src/main/java/forge/game/staticability/StaticAbilityCantRegenerate.java
+index 52cf21ae..021634c9 100644
+--- a/forge-game/src/main/java/forge/game/staticability/StaticAbilityCantRegenerate.java
++++ b/forge-game/src/main/java/forge/game/staticability/StaticAbilityCantRegenerate.java
+@@ -9,7 +9,7 @@ public class StaticAbilityCantRegenerate {
+     public static boolean cantRegenerate(final Card card)  {
+         final Game game = card.getGame();
+         for (final Card ca : game.getCardsIn(ZoneType.STATIC_ABILITIES_SOURCE_ZONES)) {
+-            for (final StaticAbility stAb : ca.getStaticAbilities()) {
++            for (final StaticAbility stAb : ca.staticCandidates(StaticAbilityMode.CantRegenerate)) {
+                 if (!stAb.checkConditions(StaticAbilityMode.CantRegenerate)) {
+                     continue;
+                 }
+diff --git a/forge-game/src/main/java/forge/game/staticability/StaticAbilityCantTarget.java b/forge-game/src/main/java/forge/game/staticability/StaticAbilityCantTarget.java
+index 5330d205..be5888dd 100644
+--- a/forge-game/src/main/java/forge/game/staticability/StaticAbilityCantTarget.java
++++ b/forge-game/src/main/java/forge/game/staticability/StaticAbilityCantTarget.java
+@@ -37,7 +37,7 @@ public class StaticAbilityCantTarget {
+     public static StaticAbility cantTarget(final GameEntity entity, final SpellAbility spellAbility)  {
+         final Game game = entity.getGame();
+         for (final Card ca : game.getCardsIn(ZoneType.STATIC_ABILITIES_SOURCE_ZONES)) {
+-            for (final StaticAbility stAb : ca.getStaticAbilities()) {
++            for (final StaticAbility stAb : ca.staticCandidates(StaticAbilityMode.CantTarget)) {
+                 if (!stAb.checkConditions(StaticAbilityMode.CantTarget)) {
+                     continue;
+                 }
+diff --git a/forge-game/src/main/java/forge/game/staticability/StaticAbilityTurnPhaseReversed.java b/forge-game/src/main/java/forge/game/staticability/StaticAbilityTurnPhaseReversed.java
+index 4be3d299..be0e02cd 100644
+--- a/forge-game/src/main/java/forge/game/staticability/StaticAbilityTurnPhaseReversed.java
++++ b/forge-game/src/main/java/forge/game/staticability/StaticAbilityTurnPhaseReversed.java
+@@ -17,7 +17,7 @@ public class StaticAbilityTurnPhaseReversed {
+         boolean result = false;
+         final Game game = player.getGame();
+         for (final Card ca : game.getCardsIn(ZoneType.STATIC_ABILITIES_SOURCE_ZONES)) {
+-            for (final StaticAbility stAb : ca.getStaticAbilities()) {
++            for (final StaticAbility stAb : ca.staticCandidates(mode)) {
+                 if (!stAb.checkConditions(mode)) {
+                     continue;
+                 }
+diff --git a/forge-game/src/main/java/forge/game/staticability/StaticAbilityUntapOtherPlayer.java b/forge-game/src/main/java/forge/game/staticability/StaticAbilityUntapOtherPlayer.java
+index 21f2c02b..73c9d346 100644
+--- a/forge-game/src/main/java/forge/game/staticability/StaticAbilityUntapOtherPlayer.java
++++ b/forge-game/src/main/java/forge/game/staticability/StaticAbilityUntapOtherPlayer.java
+@@ -25,7 +25,7 @@ public class StaticAbilityUntapOtherPlayer {
+
+     public static boolean untap(final Card card, final Player player) {
+         for (final Card ca : card.getGame().getCardsIn(ZoneType.STATIC_ABILITIES_SOURCE_ZONES)) {
+-            for (final StaticAbility stAb : ca.getStaticAbilities()) {
++            for (final StaticAbility stAb : ca.staticCandidates(StaticAbilityMode.UntapOtherPlayer)) {
+                 if (!stAb.checkConditions(StaticAbilityMode.UntapOtherPlayer)) {
+                     continue;
+                 }
+diff --git a/forge-game/src/main/java/forge/game/undo/GameMemento.java b/forge-game/src/main/java/forge/game/undo/GameMemento.java
+index e9e8dda7..a2e3ac6e 100644
+--- a/forge-game/src/main/java/forge/game/undo/GameMemento.java
++++ b/forge-game/src/main/java/forge/game/undo/GameMemento.java
+@@ -2,6 +2,16 @@ package forge.game.undo;
+
+ import com.google.common.collect.Multimap;
+ import com.google.common.collect.Table;
++import forge.trackable.TrackableProperty;
++import forge.trackable.TrackableObject;
++import forge.game.card.CardView;
++import forge.game.spellability.SpellAbilityView;
++import forge.game.card.Card;
++import forge.game.card.CardState;
++import forge.game.spellability.AbilitySub;
++import forge.game.spellability.Spell;
++import forge.game.spellability.SpellAbility;
++import forge.game.spellability.SpellAbilityVariables;
+
+ import java.lang.invoke.MethodHandles;
+ import java.lang.invoke.VarHandle;
+@@ -43,6 +53,9 @@ public final class GameMemento {
+
+     private static final Object[] NO_OBJECTS = new Object[0];
+     private static final long[] NO_LONGS = new long[0];
++    // Standalone snapshots never apply history deltas to their field arrays.
++    private static final long[] DEFAULT_VARIABLE_FLAGS = new long[25];
++    static { DEFAULT_VARIABLE_FLAGS[20] = 1L; } // optionalBoolean
+     private static final int[] NO_INTS = new int[0];
+     private static final Snap[] NO_SNAPS = new Snap[0];
+     private static final HistoryData[] NO_DELTAS = new HistoryData[0];
+@@ -79,12 +92,143 @@ public final class GameMemento {
+     }
+
+     /** Contents of an object array / collection / map (k,v,k,v..) / multimap (k,v,..) / table (r,c,v,..). */
+-    private static final class SeqSnap extends Snap {
++    private static class SeqSnap extends Snap {
+         final Object[] items;
+         SeqSnap(Object[] items) { this.items = items; }
+         @Override long bytes() { return 16L + arr(items.length); }
+     }
+
++    // A standalone property snapshot is immutable. Keys are enum leaves,
++    // and the runtime classes of the saved values cannot change. Keep the
++    // mask with its own array so a later put or live view cannot reuse it.
++    private static final class PropertySnap extends SeqSnap {
++        final long children;
++
++        PropertySnap(Object[] items) {
++            super(items);
++            long mask = 0;
++            for (int i = 1; i < items.length; i += 2) {
++                Object value = items[i];
++                if (value != null && kindOf(value.getClass()) != Kind.LEAF) mask |= 1L << (i >>> 1);
++            }
++            children = mask;
++        }
++
++        @Override long bytes() { return super.bytes() + Long.BYTES; }
++    }
++
++    // Used only for one-off captures. No history delta can write into it.
++    private static final SeqSnap EMPTY_SEQUENCE = new SeqSnap(NO_OBJECTS);
++
++    /** An ordinary EnumMap until a one-shot capture records its entries.
++     * Only the private, immutable standalone snapshot can be shared. History
++     * deltas can edit their arrays in place and must never be installed here. */
++    private static final class PropertyMap extends EnumMap<TrackableProperty, Object> {
++        private static final long serialVersionUID = 1L;
++        private transient SeqSnap saved;
++        private transient boolean escaped;
++
++        PropertyMap() { super(TrackableProperty.class); }
++
++        // A caller can retain a live view and change it later without going
++        // through put/remove. Once exposed, use ordinary snapshots permanently.
++        private void expose() { escaped = true; saved = null; }
++        @Override public Set<TrackableProperty> keySet() { expose(); return super.keySet(); }
++        @Override public Collection<Object> values() { expose(); return super.values(); }
++        @Override public Set<Map.Entry<TrackableProperty, Object>> entrySet() {
++            expose();
++            return super.entrySet();
++        }
++
++        private Set<Map.Entry<TrackableProperty, Object>> snapshotEntries() {
++            return super.entrySet();
++        }
++
++        // Preserve the plain map format for serialized views.
++        private Object writeReplace() { return new EnumMap<>(this); }
++
++        @Override public Object put(TrackableProperty key, Object value) {
++            Object old = super.put(key, value);
++            if (old != value || value == null) { saved = null; }
++            return old;
++        }
++        @Override public Object remove(Object key) {
++            int before = size();
++            Object old = super.remove(key);
++            if (size() != before) { saved = null; }
++            return old;
++        }
++        @Override public void clear() { saved = null; super.clear(); }
++        @Override public void putAll(Map<? extends TrackableProperty, ?> m) {
++            saved = null;
++            super.putAll(m);
++        }
++    }
++
++    public static Map<TrackableProperty, Object> newViewProperties() {
++        return new PropertyMap();
++    }
++
++    /** A detached spell view normally holds just a host and a description.
++     * Avoid a full TrackableProperty array for each ability on each last-known
++     * copy. Expand once on map exposure, iteration, or an uncommon key. */
++    private static final class SpellProperties extends AbstractMap<TrackableProperty, Object>
++            implements java.io.Serializable {
++        private static final long serialVersionUID = 1L;
++        private Object host, description, prompt, spell;
++        private PropertyMap expanded;
++
++        PropertyMap expand() {
++            if (expanded == null) {
++                PropertyMap map = new PropertyMap();
++                if (host != null) map.put(TrackableProperty.HostCard, host);
++                if (description != null) map.put(TrackableProperty.Description, description);
++                if (prompt != null) map.put(TrackableProperty.PromptIfOnlyPossibleAbility, prompt);
++                if (spell != null) map.put(TrackableProperty.SA_IsSpell, spell);
++                expanded = map;
++                host = description = prompt = spell = null;
++            }
++            return expanded;
++        }
++
++        @Override public Object get(Object key) {
++            if (expanded != null) return expanded.get(key);
++            if (key == TrackableProperty.HostCard) return host;
++            if (key == TrackableProperty.Description) return description;
++            if (key == TrackableProperty.PromptIfOnlyPossibleAbility) return prompt;
++            if (key == TrackableProperty.SA_IsSpell) return spell;
++            return null;
++        }
++        @Override public Object put(TrackableProperty key, Object value) {
++            if (expanded != null || value == null) return expand().put(key, value);
++            Object old = get(key);
++            if (key == TrackableProperty.HostCard) host = value;
++            else if (key == TrackableProperty.Description) description = value;
++            else if (key == TrackableProperty.PromptIfOnlyPossibleAbility) prompt = value;
++            else if (key == TrackableProperty.SA_IsSpell) spell = value;
++            else return expand().put(key, value);
++            return old;
++        }
++        @Override public Object remove(Object key) {
++            if (expanded != null) return expanded.remove(key);
++            Object old = get(key);
++            if (key == TrackableProperty.HostCard) host = null;
++            if (key == TrackableProperty.Description) description = null;
++            if (key == TrackableProperty.PromptIfOnlyPossibleAbility) prompt = null;
++            if (key == TrackableProperty.SA_IsSpell) spell = null;
++            return old;
++        }
++        @Override public Set<Entry<TrackableProperty, Object>> entrySet() { return expand().entrySet(); }
++        private Object writeReplace() { return new EnumMap<>(expand()); }
++    }
++
++    public static Map<TrackableProperty, Object> newSpellProperties() {
++        return new SpellProperties();
++    }
++    public static Map<TrackableProperty, Object> exposeProperties(Map<TrackableProperty, Object> props) {
++        return props instanceof SpellProperties p ? p.expand() : props;
++    }
++
+     private static final class PrimArrSnap extends Snap {
+         final Object copy;
+         PrimArrSnap(Object copy) { this.copy = copy; }
+@@ -213,11 +357,130 @@ public final class GameMemento {
+         final Field[] finalRefFields;
+         final VarHandle[] finalRefVh;
+
++        final boolean variableLayout;
++        final UndoCheck check;
++
++        @FunctionalInterface
++        private interface UndoCheck {
++            boolean matches(Object target, Object[] refs, long[] prims);
++        }
++
++        // Check the complete sequence, including inherited fields. Extra
++        // fields and unknown reflection orders keep the generic writer.
++        private UndoCheck checkFor(Class<?> c) {
++            if (c == Card.class
++                    && matches(storedRefFields, "game currentState currentStateName gamePieceType castFrom castSA hauntedBy "
++                            + "devouredCards exploitedCards delvedCards imprintedCards exiledCards encodedCards "
++                            + "gainControlTargets chosenCards mergedCards mustBlockCards blockedThisTurn "
++                            + "blockedByThisTurn untilLeavesBattlefield encoding cloneOrigin haunting effectSource "
++                            + "pairedWith meldedWith mergedTo effectSourceAbility tokenSpawningAbility "
++                            + "entityAttachedTo changedCardKeywordsByWord mayPlay flipResult storedRolls "
++                            + "copiedPermanent preparedEffect suspectedStatic manifestedSA cloakedSA unlockedRooms "
++                            + "unlockAbilities crewedByThisTurn saddledByThisTurn phasedOut exertedByPlayer "
++                            + "detainedByPlayer targetedFromThisTurn newPTText newPTCharacterDefining newPT boostPT "
++                            + "damageHistory damage turnInController xManaCostPaidByColor owner controller "
++                            + "tempControllers originalText text chosenType chosenType2 notedTypes chosenColors "
++                            + "markedColor chosenName chosenNumber chosenPlayer promisedGift protectingPlayer "
++                            + "chosenEvenOdd chosenDirection chosenMode currentRoom sector chosenSector chosenMap "
++                            + "exiledWith exiledBy exiledSA goad leavePlayCommandList commandQueues currentZone "
++                            + "savedLastKnownZone combatLKI overlayText numberTurnActivations numberGameActivations "
++                            + "numberAbilityResolved modeHistory shieldCounterReplaceDamage "
++                            + "shieldCounterReplaceDestroy stunCounterReplaceUntap finalityCounterReplaceDying "
++                            + "stickers sheetStickers perpetual storedTraits name attachedCards counters "
++                            + "damageReceivedThisTurn damageReceivedLastTurn")
++                    && matches(storedPrimFields, "isCommander canMoveToCommandZone startsGameInPlay drawnThisTurn foughtThisTurn "
++                            + "enlistedThisCombat startedTheTurnUntapped cameUnderControlSinceLastUpkeep tapped "
++                            + "tappedThisTurn sickness collectible tokenCard unearthed ringbearer monstrous "
++                            + "harnessed renowned solved tributed foretold foretoldCostByEffect plotted specialized "
++                            + "timesCrewedThisTurn saddled timesSaddledThisTurn visitedThisTurn classLevel "
++                            + "discarded surveilled milled flipped facedown turnedFaceUpThisTurn backside "
++                            + "directlyPhasedOut wontPhaseInNormal usedToPayCost isEmblem isBoon exertThisTurn "
++                            + "worldTimestamp bestowTimestamp transformedTimestamp prototypeTimestamp "
++                            + "mutatedTimestamp timesMutated gameTimestamp layerTimestamp "
++                            + "hasBeenDealtDeathtouchDamage hasBeenDealtExcessDamageThisTurn "
++                            + "excessDamageThisTurnAmount shieldCount regeneratedThisTurn turnInZone "
++                            + "controllerTimestamp sprocket lkiCMC renderForUi planeswalkerAbilityActivated "
++                            + "planeswalkerActivationLimitUsed intensity id")) {
++                return (o, r, p) -> ((Card) o).matchesCardUndo(r, p);
++            }
++            if (c == CardState.class
++                    && matches(storedRefFields, "name type changedType manaCost perpetualAdjustedManaCost color oracleText "
++                            + "functionalVariantName flavorName basePowerString baseToughnessString baseLoyalty "
++                            + "baseDefense intrinsicKeywords attractionLights triggers replacementEffects "
++                            + "staticAbilities staticCache replacementCacheRules replacementCacheNoRules imageKey "
++                            + "sVars abilityForTrigger cachedKeywords rarity setCode landAbility auraAbility "
++                            + "permanentAbility landManaAbilities loyaltyRep defenseRep sagaRep adventureRep "
++                            + "omenRep vengeanceRep manifestUp cloakUp landTraitChanges")
++                    && matches(storedPrimFields, "basePower baseToughness staticAbilitiesVersion replacementEffectsVersion "
++                            + "ownReplacementTypeFlags")) {
++                return (o, r, p) -> ((CardState) o).matchesCardStateUndo(r, p);
++            }
++            if (c == SpellAbilityView.class || c == CardView.class || c == CardView.CardStateView.class) {
++                boolean card = c == CardView.class;
++                boolean state = c == CardView.CardStateView.class;
++                if (matches(storedRefFields, (card ? "zoneText " : "") + "tracker consumers")
++                        && matches(storedPrimFields, (state ? "foilIndexOverride " : "") + "version copyingProps")
++                        && (!card || storedRefFields[0].getDeclaringClass() == c)
++                        && (!state || storedPrimFields[0].getDeclaringClass() == c)) {
++                    return (o, r, p) -> ((TrackableObject) o).matchesViewUndo(r, p);
++                }
++                return null;
++            }
++            if (!SpellAbility.class.isAssignableFrom(c)) return null;
++            // Only these exact prefixes are understood by the direct checks.
++            // Unknown subclass fields or a different order use the generic path.
++            boolean sub = c == AbilitySub.class;
++            boolean spell = Spell.class.isAssignableFrom(c);
++            if (sub && (storedRefFields.length == 0 || storedRefFields[0].getDeclaringClass() != AbilitySub.class)) return null;
++            if (spell && (storedPrimFields.length == 0 || storedPrimFields[0].getDeclaringClass() != Spell.class)) return null;
++            if (matches(storedRefFields, (sub ? "parent " : "")
++                            + "originalDescription description originalStackDescription stackDescription "
++                            + "activatingPlayer targetingPlayer choosingPlayer controlledByPlayer manaCostBeingPaid "
++                            + "grantorOriginal grantorStatic splicedCards triggerObj replacementEffect altCost "
++                            + "optionalCosts optionalKeywordAmount payCosts restrictions conditions subAbility "
++                            + "additionalAbilities additionalAbilityLists api payingMana paidAbilities "
++                            + "xManaCostPaid paidLists triggeringObjects replacingObjects chosenList "
++                            + "sacrificedAsOffering sacrificedAsEmerge maxWaterbend manaPart targetRestrictions "
++                            + "targetChosen dividedValue view mayPlay lastStateBattlefield lastStateGraveyard "
++                            + "damageMap preventMap counterTable changeZoneTable loseLifeMap name hostCard "
++                            + "cardState keyword originalMapParams mapParams sVars intrinsicChangedTextColors "
++                            + "intrinsicChangedTextTypes changedTextColors changedTextTypes")
++                    && matches(storedPrimFields, (spell ? "castFaceDown " : "")
++                            + "id spentPhyrexian paidLifeAmount basicSpell optionalTrigger aftermath skip undoable "
++                            + "isCopied mayChooseNewTargets isCastFromPlayEffect intrinsic suppressed")) {
++                if (sub) return (o, r, p) -> ((AbilitySub) o).matchesSubUndo(r, p);
++                if (spell) return (o, r, p) -> ((Spell) o).matchesSpellUndo(r, p);
++                return (o, r, p) -> ((SpellAbility) o).matchesSpellAbilityUndo(r, p);
++            }
++            return null;
++        }
++
++        // Reflection order is unspecified. Only use the direct comparisons
++        // when the complete list matches, with no additional subclass fields.
++        private static boolean matchesVariables(Field[] fields, String expected) {
++            for (Field f : fields) {
++                if (f.getDeclaringClass() != SpellAbilityVariables.class) { return false; }
++            }
++            return matches(fields, expected);
++        }
++
++        private static boolean matches(Field[] fields, String expected) {
++            StringJoiner names = new StringJoiner(" ");
++            for (Field f : fields) {
++                names.add(f.getName());
++            }
++            return expected.equals(names.toString());
++        }
++
+         ClassInfo(Class<?> c) {
+             final List<Field> out = new ArrayList<>();
+             for (Class<?> t = c; t != null && t.getName().startsWith("forge."); t = t.getSuperclass()) {
+                 for (Field f : t.getDeclaredFields()) {
+                     if (Modifier.isStatic(f.getModifiers())) { continue; }
++                    // Both proofs are invalidated on restore. In particular
++                    // a mutable table exposed by a later branch stays exposed.
++                    if (t == Card.class && (f.getName().equals("replacementMisses")
++                            || f.getName().equals("validatedStatics"))) { continue; }
+                     f.setAccessible(true);
+                     out.add(f);
+                 }
+@@ -270,6 +533,17 @@ public final class GameMemento {
+                     fri++;
+                 }
+             }
++            check = checkFor(c);
++            variableLayout = SpellAbilityVariables.class.isAssignableFrom(c) && fr == 0
++                    && matchesVariables(storedRefFields, "zone phases gameTypes activator limitToCheck gameLimitToCheck isPresent isPresent2 "
++                            + "presentCompare presentCompare2 presentDefined presentDefined2 playerDefined "
++                            + "playerContains presentZones sVarToCheck sVarToCheck2 sVarOperator sVarOperator2 "
++                            + "sVarOperand sVarOperand2 lifeTotal lifeAmount noDifferentColors manaSpent "
++                            + "manaNotSpent chosenColors targetValidTargeting classLevel classLevelOperator")
++                    && matchesVariables(storedPrimFields, "firstCombatOnly afterBlockersOnly sorcerySpeed instantSpeed opponentTurn "
++                            + "playerTurn threshold metalcraft delirium hellbent revolt blessing enduringStory "
++                            + "solved targetsSingleTarget kicked kicked1 kicked2 altCostPaid optionalCostPaid "
++                            + "optionalBoolean surgeCostPaid bargain teamwork foretold");
+         }
+     }
+
+@@ -306,14 +580,81 @@ public final class GameMemento {
+
+     /** One-off capture, independent of any recorder (full form). Prefer {@link Recorder#capture} for history. */
+     public static GameMemento capture(Object root) {
+-        final Recorder rec = STANDALONE.get();
++        return STANDALONE.get().captureFresh(root);
++    }
++
++    /**
++     * Can the next sibling use this exact standalone snapshot? The root
++     * and every mutable edge must still have the same identity, including
++     * collection order. Final edges are fixed but their targets are still
++     * checked. Compare without restoring anything or clearing card proofs.
++     */
++    public boolean matchesCurrent(Object root) {
++        if (owner != null || nObjs <= 0 || targets[0] != root || !problems.isEmpty()) return false;
+         try {
+-            return rec.captureStandalone(root);
+-        } finally {
+-            rec.clearStandalone();
++            for (int i = 0; i < nObjs; i++) {
++                if (!sameFields(targets[i], (ObjSnap) snaps[i])) return false;
++            }
++            for (int i = nObjs; i < targets.length; i++) {
++                Object c = targets[i];
++                Snap s = snaps[i];
++                if (s == EMPTY_SEQUENCE && knownEmpty(c)) continue;
++                if (s instanceof PrimArrSnap p) {
++                    if (c instanceof double[] || c instanceof float[] || !samePrimArray(c, p.copy)) return false;
++                    continue;
++                }
++                Object[] items = ((SeqSnap) s).items;
++                if (c instanceof SpellProperties properties) c = properties.expand();
++                if (c instanceof PropertyMap map && map.saved == s) continue;
++                // A custom iterator can disagree with size(), indexed access
++                // or entrySet(). Let a regular capture handle unknown types.
++                if (targetKinds[i] != Kind.ARRAY && !(c instanceof EnumSet<?>)
++                        && !ComparableContainers.TYPES.contains(c.getClass())) return false;
++                boolean same = switch (targetKinds[i]) {
++                    case ARRAY -> sameItems(items, (Object[]) c, ((Object[]) c).length);
++                    case MAP -> sameMap((Map<?, ?>) c, items);
++                    case MULTIMAP -> sameMultimap((Multimap<?, ?>) c, items);
++                    case TABLE -> sameTable((Table<?, ?, ?>) c, items);
++                    case COLLECTION -> sameElements((Collection<?>) c, items);
++                    default -> false;
++                };
++                if (!same) return false;
++            }
++            return true;
++        } catch (IllegalAccessException | RuntimeException ex) {
++            return false;
+         }
+     }
+
++    private static final class ComparableContainers {
++        static final Set<Class<?>> TYPES = Set.of(
++                HashMap.class, LinkedHashMap.class, TreeMap.class, IdentityHashMap.class, EnumMap.class,
++                ConcurrentHashMap.class, forge.game.card.ActivationTable.class,
++                ArrayList.class, LinkedList.class, ArrayDeque.class, Stack.class,
++                HashSet.class, LinkedHashSet.class, TreeSet.class, java.util.concurrent.LinkedBlockingDeque.class,
++                com.google.common.collect.HashMultiset.class, com.google.common.collect.ArrayListMultimap.class,
++                com.google.common.collect.HashBasedTable.class, com.google.common.collect.TreeBasedTable.class,
++                PropertyMap.class, forge.util.collect.FSnapshotTable.class, forge.util.collect.FCollection.class,
++                forge.game.card.CardCollection.class, forge.game.player.PlayerCollection.class,
++                forge.game.card.CardChangedWords.class, forge.game.card.CardZoneTable.class,
++                forge.game.GameEntityCounterTable.class, forge.game.GameEntityViewMap.class,
++                forge.game.spellability.TargetChoices.class, forge.trackable.TrackableCollection.class,
++                SpellAbility.AbilityObjects.class, SpellAbility.KeywordAmounts.class, SpellAbility.PaidLists.class);
++    }
++
++    private static boolean sameFields(Object o, ObjSnap s) throws IllegalAccessException {
++        ClassInfo ci = s.ci;
++        if (ci.check != null) return ci.check.matches(o, s.refs, s.prims);
++        if (ci.variableLayout) return ((SpellAbilityVariables) o).matchesUndoFields(s.refs, s.prims);
++        for (int i = 0; i < s.refs.length; i++) {
++            if (ci.storedRefFields[i].get(o) != s.refs[i]) return false;
++        }
++        for (int i = 0; i < s.prims.length; i++) {
++            if (readPrim(ci.storedPrimFields[i], ci.storedPrimKind[i], o) != s.prims[i]) return false;
++        }
++        return true;
++    }
++
+     /** Number of objects in the graph this memento describes (for logging / tuning). */
+     public int objectCount() { return owner != null ? size : targets.length; }
+
+@@ -367,7 +708,9 @@ public final class GameMemento {
+                 writeFields(targets[i], (ObjSnap) snaps[i]);
+             }
+             for (int i = nObjs; i < targets.length; i++) {
+-                restoreContainer(targets[i], snaps[i], targetKinds[i]);
++                if (snaps[i] != EMPTY_SEQUENCE || !knownEmpty(targets[i])) {
++                    restoreContainer(targets[i], snaps[i], targetKinds[i]);
++                }
+             }
+         } else {
+             for (int i = 0; i < targets.length; i++) {
+@@ -384,7 +727,10 @@ public final class GameMemento {
+     }
+
+     private void writeFields(Object o, ObjSnap s) {
++        if (o instanceof Card card) card.forgetReplacementMisses();
+         final ClassInfo ci = s.ci;
++        if (ci.check != null && ci.check.matches(o, s.refs, s.prims)) { return; }
++        if (ci.variableLayout && ((SpellAbilityVariables) o).matchesUndoFields(s.refs, s.prims)) { return; }
+         final Object[] refs = s.refs;
+         final VarHandle[] rvh = ci.storedRefVh;
+         final Field[] rfs = ci.storedRefFields;
+@@ -430,6 +776,37 @@ public final class GameMemento {
+         }
+     }
+
++    // Most containers on an AI branch are still empty. Use exact classes
++    // to preserve iterator behaviour (including errors) on custom collections.
++    private static boolean knownEmpty(Object target) {
++        Class<?> type = target.getClass();
++        if (type == HashMap.class) { return ((HashMap<?, ?>) target).isEmpty(); }
++        if (type == ArrayList.class) { return ((ArrayList<?>) target).isEmpty(); }
++        if (type == forge.util.collect.FSnapshotTable.class) {
++            return ((forge.util.collect.FSnapshotTable<?, ?, ?>) target).isEmpty();
++        }
++        if (target instanceof EnumSet<?> flags) return flags.isEmpty();
++        if (type == forge.util.collect.FCollection.class || type == forge.game.card.CardCollection.class
++                || type == forge.game.player.PlayerCollection.class
++                || type == forge.trackable.TrackableCollection.class) {
++            return ((forge.util.collect.FCollection<?>) target).isEmpty();
++        }
++        if (type == TreeMap.class) { return ((TreeMap<?, ?>) target).isEmpty(); }
++        if (type == EnumMap.class) { return ((EnumMap<?, ?>) target).isEmpty(); }
++        // Avoid materializing the backing EnumMap when capturing a fresh ability.
++        if (target instanceof forge.game.spellability.SpellAbility.AbilityObjects p) { return p.isEmpty(); }
++        if (target instanceof forge.game.spellability.SpellAbility.KeywordAmounts p) { return p.isEmpty(); }
++        if (target instanceof forge.game.spellability.SpellAbility.PaidLists p) { return p.isEmpty(); }
++        if (type == HashSet.class || type == LinkedHashSet.class) { return ((HashSet<?>) target).isEmpty(); }
++        if (type == forge.game.spellability.TargetChoices.class) {
++            return ((forge.game.spellability.TargetChoices) target).isEmpty();
++        }
++        if (type == com.google.common.collect.HashMultiset.class) {
++            return ((com.google.common.collect.HashMultiset<?>) target).size() == 0;
++        }
++        return false;
++    }
++
+     @SuppressWarnings("unchecked")
+     private void restoreContainer(Object c, Snap snap, Kind kind) {
+         try {
+@@ -447,8 +824,12 @@ public final class GameMemento {
+                     }
+                     break;
+                 case MAP: {
++                    if (c instanceof SpellProperties properties) {
++                        c = properties.expand();
++                    }
+                     final Map<Object, Object> m = (Map<Object, Object>) c;
+                     final Object[] kv = ((SeqSnap) snap).items;
++                    if (c instanceof PropertyMap p && p.saved == snap) { break; }
+                     if (sameMap(m, kv)) { break; }
+                     m.clear();
+                     for (int i = 0; i < kv.length; i += 2) { m.put(kv[i], kv[i + 1]); }
+@@ -502,6 +883,16 @@ public final class GameMemento {
+     private static boolean sameMap(Map<?, ?> m, Object[] kv) {
+         if (m.size() * 2 != kv.length) { return false; }
+         if (kv.length == 0) { return true; }
++        // Enum keys are singletons and iteration always follows declaration order.
++        // With equal sizes a point lookup per saved entry proves the same sequence.
++        // Subclasses and maps with insertion order still need the general check.
++        if (m.getClass() == EnumMap.class || m instanceof PropertyMap) {
++            for (int i = 0; i < kv.length; i += 2) {
++                final Object key = kv[i], value = kv[i + 1];
++                if (m.get(key) != value || (value == null && !m.containsKey(key))) { return false; }
++            }
++            return true;
++        }
+         int i = 0;
+         for (Map.Entry<?, ?> e : m.entrySet()) {
+             if (e.getKey() != kv[i] || e.getValue() != kv[i + 1]) { return false; }
+@@ -676,6 +1067,15 @@ public final class GameMemento {
+      */
+     public static final class Recorder {
+         private IdentityHashMap<Object, Node> registry = new IdentityHashMap<>();
++        // Only the thread-local one-shot recorder needs this queue. History
++        // recorders keep their Node registry and differential capture semantics.
++        // Standalone capture only needs membership. Use one reference per
++        // slot and keep the table at most half full. The live queue holds
++        // each inserted identity exactly once, including during a resize.
++        private Object[] seen;
++        private Object[] queue;
++        private Kind[] kinds;
++        private Snap[] saved;
+         // The same nodes as in the registry, in dense arrays: restoring and sweeping walk these sequentially instead
+         // of iterating the hash table. Order is not meaningful (removal swaps the last node into the hole).
+         private Node[] objs = new Node[INITIAL_SCRATCH];
+@@ -838,7 +1238,7 @@ public final class GameMemento {
+                 for (int wi = 0; wi < wn; wi++) {
+                     final Node n = work[wi];
+                     final Snap old = n.snap;
+-                    final Snap now = snapshot(n);
++                    final Snap now = snapshot(n.obj, n.kind, old);
+                     if (now != old) {
+                         n.snap = now;
+                         liveBytes += old == null ? NODE_BYTES + now.bytes() : now.bytes() - old.bytes();
+@@ -936,16 +1336,62 @@ public final class GameMemento {
+                     + arr(ds.length) + arr(sRefs.length) + arr(sPrims.length);
+         }
+
+-        private void clearStandalone() {
+-            registry.clear();
+-            if (objs.length > MAX_KEPT_SCRATCH) { objs = new Node[INITIAL_SCRATCH]; }
+-            else { Arrays.fill(objs, 0, no, null); }
+-            no = 0;
+-            if (conts.length > MAX_KEPT_SCRATCH) { conts = new Node[INITIAL_SCRATCH]; }
+-            else { Arrays.fill(conts, 0, nc, null); }
+-            nc = 0;
+-            liveBytes = 0L;
+-            last = null;
++        // No registry, reverse deltas, or reachability sweep for a fresh AI mark.
++        // Keep BFS traversal and the exact field-first, reverse-container restore order.
++        private GameMemento captureFresh(final Object root) {
++            // An iterator can call capture recursively. It must not overwrite
++            // the outer traversal or the state it will eventually return.
++            if (current != null) { return new Recorder().captureStandalone(root); }
++            if (seen == null) {
++                queue = new Object[INITIAL_SCRATCH];
++                kinds = new Kind[INITIAL_SCRATCH];
++                saved = new Snap[INITIAL_SCRATCH];
++                seen = new Object[2 * INITIAL_SCRATCH];
++            }
++            final GameMemento m = new GameMemento();
++            current = m;
++            lastAllocated = lastReused = 0;
++            final long before = scratchBytes() + 3L * arr(queue.length);
++            long bytes = 0;
++            try {
++                enqueue(root);
++                for (int i = 0; i < wn; i++) {
++                    final Snap s = snapshot(queue[i], kinds[i], null);
++                    saved[i] = s;
++                    bytes += NODE_BYTES + s.bytes(); // keep the conservative node allowance
++                }
++                m.targets = new Object[wn];
++                m.snaps = new Snap[wn];
++                m.targetKinds = new Kind[wn];
++                int lo = 0, hi = wn;
++                for (int i = 0; i < wn; i++) {
++                    final int dst = kinds[i] == Kind.OBJECT ? lo++ : --hi;
++                    m.targets[dst] = queue[i];
++                    m.snaps[dst] = saved[i];
++                    m.targetKinds[dst] = kinds[i];
++                }
++                m.nObjs = lo;
++                m.captureBytes = bytes + Math.max(0L, scratchBytes() + 3L * arr(queue.length) - before)
++                        + MEMENTO_BYTES + 32L + 16L * wn;
++                return m;
++            } finally {
++                // Four 100-card decks typically visit 110k to 130k objects.
++                // Bound storage to one ordinary board per game thread.
++                if (queue.length > 2 * MAX_KEPT_SCRATCH) {
++                    queue = null;
++                    saved = null;
++                    kinds = null;
++                    seen = null;
++                } else {
++                    Arrays.fill(seen, null);
++                    Arrays.fill(queue, 0, wn, null);
++                    Arrays.fill(saved, 0, wn, null);
++                }
++                wn = 0;
++                // An iterator can throw before snapSequence records its high-water mark.
++                highWater = sRefs.length;
++                releaseScratch();
++            }
+         }
+
+         private void releaseScratch() {
+@@ -1058,10 +1504,41 @@ public final class GameMemento {
+
+         // snapshotting
+
++        private static boolean addIdentity(Object[] table, Object v) {
++            final int mask = table.length - 1;
++            int slot = System.identityHashCode(v) & mask;
++            while (table[slot] != null) {
++                if (table[slot] == v) { return false; }
++                slot = (slot + 1) & mask;
++            }
++            table[slot] = v;
++            return true;
++        }
++
++        private void growQueue() {
++            final int length = Math.multiplyExact(wn, 2);
++            final Object[] larger = new Object[Math.multiplyExact(length, 2)];
++            for (int i = 0; i < wn; ++i) { addIdentity(larger, queue[i]); }
++            queue = Arrays.copyOf(queue, length);
++            kinds = Arrays.copyOf(kinds, length);
++            saved = Arrays.copyOf(saved, length);
++            seen = larger;
++        }
++
+         private void enqueue(Object v) {
+             if (v == null) { return; }
+             final Kind k = kindOf(v.getClass());
+             if (k == Kind.LEAF) { return; }
++            if (seen != null) {
++                if (!addIdentity(seen, v)) { return; }
++                if (wn == queue.length) {
++                    growQueue();
++                    addIdentity(seen, v);
++                }
++                queue[wn] = v;
++                kinds[wn++] = k;
++                return;
++            }
+             Node n = registry.get(v);
+             if (n == null) {
+                 n = new Node(v, k);
+@@ -1075,11 +1552,35 @@ public final class GameMemento {
+             work[wn++] = n;
+         }
+
+-        private Snap snapshot(Node n) {
+-            final Kind k = n.kind;
+-            if (k == Kind.OBJECT) { return snapObject(n); }
+-            if (k == Kind.ARRAY && n.obj.getClass().getComponentType().isPrimitive()) { return snapPrimArray(n); }
+-            return snapSequence(n, k);
++        private Snap snapshot(Object o, Kind k, Snap old) {
++            if (k == Kind.OBJECT) { return snapObject(o, old); }
++            if (k == Kind.ARRAY && o.getClass().getComponentType().isPrimitive()) { return snapPrimArray(o, old); }
++            if (seen != null) {
++                if (knownEmpty(o)) return EMPTY_SEQUENCE;
++                // CardChangedWords may rebuild its cache on read. Probe only
++                // during capture so refresh failures on restore still pass
++                // through restoreContainer's normal error handling.
++                if (o instanceof forge.game.card.CardChangedWords words && words.isEmpty()) return EMPTY_SEQUENCE;
++            }
++            if (o instanceof SpellProperties properties) o = properties.expand();
++            if (seen != null && o instanceof PropertyMap p && !p.escaped) {
++                SeqSnap snapshot = p.saved;
++                if (snapshot != null) {
++                    // Revisit all mutable children in original entry order.
++                    if (snapshot instanceof PropertySnap properties) {
++                        for (long bits = properties.children; bits != 0; bits &= bits - 1) {
++                            enqueue(snapshot.items[2 * Long.numberOfTrailingZeros(bits) + 1]);
++                        }
++                    } else {
++                        for (int i = 1; i < snapshot.items.length; i += 2) { enqueue(snapshot.items[i]); }
++                    }
++                    return snapshot;
++                }
++                snapshot = (SeqSnap) snapSequence(o, k, old);
++                if (!p.escaped) { p.saved = snapshot; }
++                return snapshot;
++            }
++            return snapSequence(o, k, old);
+         }
+
+         private void putSeq(Object x) {
+@@ -1089,15 +1590,16 @@ public final class GameMemento {
+         }
+
+         @SuppressWarnings("unchecked")
+-        private Snap snapSequence(Node n, Kind k) {
+-            final Object o = n.obj;
++        private Snap snapSequence(Object o, Kind k, Snap old) {
+             sn = 0;
+             switch (k) {
+                 case ARRAY:
+                     for (Object x : (Object[]) o) { putSeq(x); }
+                     break;
+                 case MAP:
+-                    for (Map.Entry<?, ?> e : ((Map<?, ?>) o).entrySet()) { putSeq(e.getKey()); putSeq(e.getValue()); }
++                    final Set<? extends Map.Entry<?, ?>> entries = o instanceof PropertyMap p
++                            ? p.snapshotEntries() : ((Map<?, ?>) o).entrySet();
++                    for (Map.Entry<?, ?> e : entries) { putSeq(e.getKey()); putSeq(e.getValue()); }
+                     break;
+                 case MULTIMAP:
+                     for (Map.Entry<?, ?> e : ((Multimap<?, ?>) o).entries()) { putSeq(e.getKey()); putSeq(e.getValue()); }
+@@ -1108,7 +1610,9 @@ public final class GameMemento {
+                     }
+                     break;
+                 default: // COLLECTION
+-                    if (o instanceof RandomAccess && o instanceof List<?> list) {
++                    // Subclasses can supply their own iterator, even one that throws.
++                    if (o.getClass() == ArrayList.class) {
++                        final ArrayList<?> list = (ArrayList<?>) o;
+                         for (int i = 0, sz = list.size(); i < sz; i++) { putSeq(list.get(i)); }
+                     } else {
+                         for (Object x : (Collection<?>) o) { putSeq(x); }
+@@ -1116,17 +1620,21 @@ public final class GameMemento {
+                     break;
+             }
+             highWater = Math.max(highWater, sn);
+-            if (n.snap instanceof SeqSnap prev && sameItems(prev.items, sRefs, sn)) {
++            if (old instanceof SeqSnap prev && sameItems(prev.items, sRefs, sn)) {
+                 lastReused++;
+                 return prev;
+             }
+             lastAllocated++;
+-            return new SeqSnap(sn == 0 ? NO_OBJECTS : Arrays.copyOf(sRefs, sn));
++            if (sn == 0 && seen != null) { return EMPTY_SEQUENCE; }
++            Object[] items = sn == 0 ? NO_OBJECTS : Arrays.copyOf(sRefs, sn);
++            if (seen != null && sn <= 2 * Long.SIZE && o instanceof PropertyMap p && !p.escaped) {
++                return new PropertySnap(items);
++            }
++            return new SeqSnap(items);
+         }
+
+-        private Snap snapPrimArray(Node n) {
+-            final Object arr = n.obj;
+-            if (n.snap instanceof PrimArrSnap prev && samePrimArray(arr, prev.copy)) {
++        private Snap snapPrimArray(Object arr, Snap old) {
++            if (old instanceof PrimArrSnap prev && samePrimArray(arr, prev.copy)) {
+                 lastReused++;
+                 return prev;
+             }
+@@ -1137,48 +1645,86 @@ public final class GameMemento {
+             return new PrimArrSnap(copy);
+         }
+
+-        private Snap snapObject(Node n) {
+-            final Object o = n.obj;
+-            final ClassInfo ci = infoOf(o.getClass());
+-            final int nRefs = ci.nRefs, nPrims = ci.nPrims;
+-            if (sRefs.length < nRefs) { sRefs = new Object[Math.max(nRefs, sRefs.length * 2)]; }
+-            if (sPrims.length < nPrims) { sPrims = new long[Math.max(nPrims, sPrims.length * 2)]; }
+-
+-            final VarHandle[] rvh = ci.storedRefVh;
+-            final Field[] rfs = ci.storedRefFields;
+-            for (int i = 0; i < nRefs; i++) {
++        private void enqueueFinalRefs(Object o, ClassInfo ci) {
++            final VarHandle[] fvh = ci.finalRefVh;
++            final Field[] ffs = ci.finalRefFields;
++            for (int i = 0; i < ffs.length; i++) {
+                 final Object v;
+-                final VarHandle vh = rvh[i];
++                final VarHandle vh = fvh[i];
+                 if (vh != null) {
+                     v = vh.get(o);
+                 } else {
+                     Object tv = null;
+-                    try { tv = rfs[i].get(o); } catch (IllegalAccessException e) { current.problems.add("read " + rfs[i]); }
++                    try { tv = ffs[i].get(o); } catch (IllegalAccessException e) { current.problems.add("read " + ffs[i]); }
+                     v = tv;
+                 }
+-                sRefs[i] = v;
+                 if (v != null) {
+-                    if (debugBlindSpots && kindOf(v.getClass()) == Kind.LEAF) { noteBlind(rfs[i], v); }
++                    if (debugBlindSpots && kindOf(v.getClass()) == Kind.LEAF) { noteBlind(ffs[i], v); }
+                     enqueue(v);
+                 }
+             }
+-            final VarHandle[] fvh = ci.finalRefVh;
+-            final Field[] ffs = ci.finalRefFields;
+-            for (int i = 0; i < ffs.length; i++) {
++        }
++
++        private Snap snapObject(Object o, Snap old) {
++            final ClassInfo ci = infoOf(o.getClass());
++            final int nRefs = ci.nRefs, nPrims = ci.nPrims;
++            if (seen != null && ci.variableLayout && !debugBlindSpots) {
++                SpellAbilityVariables variables = (SpellAbilityVariables) o;
++                Object[] values = variables.copyUndoReferences();
++                for (Object value : values) {
++                    if (value != null) enqueue(value);
++                }
++                long[] flags = variables.matchesUndoFields(values, DEFAULT_VARIABLE_FLAGS)
++                        ? DEFAULT_VARIABLE_FLAGS : variables.copyUndoFlags();
++                return new ObjSnap(ci, values, flags);
++            }
++            // Standalone snapshots always own their fields. Fill their final
++            // arrays directly instead of copying them from the history scratch.
++            final Object[] refs;
++            final long[] prims;
++            if (seen != null) {
++                refs = nRefs == 0 ? NO_OBJECTS : new Object[nRefs];
++                prims = nPrims == 0 ? NO_LONGS : new long[nPrims];
++            } else {
++                if (sRefs.length < nRefs) { sRefs = new Object[Math.max(nRefs, sRefs.length * 2)]; }
++                if (sPrims.length < nPrims) { sPrims = new long[Math.max(nPrims, sPrims.length * 2)]; }
++                refs = sRefs;
++                prims = sPrims;
++            }
++
++            // Only exact layouts that passed the complete rollback guard.
++            // Enqueue references in the same order as the reflective reader.
++            if (seen != null && ci.check != null && !debugBlindSpots
++                    && (o instanceof Card || o instanceof CardState || o instanceof TrackableObject)) {
++                if (o instanceof Card card) card.copyCardUndo(refs, prims);
++                else if (o instanceof CardState state) state.copyCardStateUndo(refs, prims);
++                else ((TrackableObject) o).copyViewUndo(refs, prims);
++                for (Object value : refs) {
++                    if (value != null) enqueue(value);
++                }
++                enqueueFinalRefs(o, ci);
++                return new ObjSnap(ci, refs, prims);
++            }
++
++            final VarHandle[] rvh = ci.storedRefVh;
++            final Field[] rfs = ci.storedRefFields;
++            for (int i = 0; i < nRefs; i++) {
+                 final Object v;
+-                final VarHandle vh = fvh[i];
++                final VarHandle vh = rvh[i];
+                 if (vh != null) {
+                     v = vh.get(o);
+                 } else {
+                     Object tv = null;
+-                    try { tv = ffs[i].get(o); } catch (IllegalAccessException e) { current.problems.add("read " + ffs[i]); }
++                    try { tv = rfs[i].get(o); } catch (IllegalAccessException e) { current.problems.add("read " + rfs[i]); }
+                     v = tv;
+                 }
++                refs[i] = v;
+                 if (v != null) {
+-                    if (debugBlindSpots && kindOf(v.getClass()) == Kind.LEAF) { noteBlind(ffs[i], v); }
++                    if (debugBlindSpots && kindOf(v.getClass()) == Kind.LEAF) { noteBlind(rfs[i], v); }
+                     enqueue(v);
+                 }
+             }
++            enqueueFinalRefs(o, ci);
+             final VarHandle[] pvh = ci.storedPrimVh;
+             final Field[] pfs = ci.storedPrimFields;
+             final int[] pks = ci.storedPrimKind;
+@@ -1187,24 +1733,25 @@ public final class GameMemento {
+                 final int pk = pks[i];
+                 if (vh != null) {
+                     switch (pk) {
+-                        case P_INT: sPrims[i] = (int) vh.get(o); break;
+-                        case P_LONG: sPrims[i] = (long) vh.get(o); break;
+-                        case P_BOOL: sPrims[i] = ((boolean) vh.get(o)) ? 1L : 0L; break;
+-                        case P_DOUBLE: sPrims[i] = Double.doubleToRawLongBits((double) vh.get(o)); break;
+-                        case P_FLOAT: sPrims[i] = Float.floatToRawIntBits((float) vh.get(o)); break;
+-                        case P_BYTE: sPrims[i] = (byte) vh.get(o); break;
+-                        case P_SHORT: sPrims[i] = (short) vh.get(o); break;
+-                        default: sPrims[i] = (char) vh.get(o); break;
++                        case P_INT: prims[i] = (int) vh.get(o); break;
++                        case P_LONG: prims[i] = (long) vh.get(o); break;
++                        case P_BOOL: prims[i] = ((boolean) vh.get(o)) ? 1L : 0L; break;
++                        case P_DOUBLE: prims[i] = Double.doubleToRawLongBits((double) vh.get(o)); break;
++                        case P_FLOAT: prims[i] = Float.floatToRawIntBits((float) vh.get(o)); break;
++                        case P_BYTE: prims[i] = (byte) vh.get(o); break;
++                        case P_SHORT: prims[i] = (short) vh.get(o); break;
++                        default: prims[i] = (char) vh.get(o); break;
+                     }
+                 } else {
+                     long v = 0L;
+                     try { v = readPrim(pfs[i], pk, o); } catch (IllegalAccessException e) { current.problems.add("read " + pfs[i]); }
+-                    sPrims[i] = v;
++                    prims[i] = v;
+                 }
+             }
++            if (seen != null) { return new ObjSnap(ci, refs, prims); }
+             highWater = Math.max(highWater, nRefs);
+
+-            if (n.snap instanceof ObjSnap prev && prev.ci == ci
++            if (old instanceof ObjSnap prev && prev.ci == ci
+                     && sameItems(prev.refs, sRefs, nRefs) && samePrims(prev.prims, sPrims, nPrims)) {
+                 lastReused++;
+                 return prev;
+diff --git a/forge-game/src/main/java/forge/trackable/TrackableObject.java b/forge-game/src/main/java/forge/trackable/TrackableObject.java
+index 18ab1ec4..57b396eb 100644
+--- a/forge-game/src/main/java/forge/trackable/TrackableObject.java
++++ b/forge-game/src/main/java/forge/trackable/TrackableObject.java
+@@ -1,13 +1,13 @@
+ package forge.trackable;
+
+ import java.io.Serializable;
+-import java.util.EnumMap;
+ import java.util.EnumSet;
+ import java.util.HashMap;
+ import java.util.Map;
+ import java.util.Map.Entry;
+
+ import forge.game.IIdentifiable;
++import forge.game.undo.GameMemento;
+ import forge.game.card.Card;
+ import forge.game.card.CardCollection;
+ import forge.game.card.CardView;
+@@ -39,9 +39,27 @@ public abstract class TrackableObject implements IIdentifiable, Serializable {
+     private boolean copyingProps;
+
+     protected TrackableObject(final int id0, final Tracker tracker) {
++        this(id0, tracker, false);
++    }
++
++    protected TrackableObject(final int id0, final Tracker tracker, boolean detachedSpell) {
+         id = id0;
+         this.tracker = tracker;
+-        props = new EnumMap<>(TrackableProperty.class);
++        props = detachedSpell ? GameMemento.newSpellProperties() : GameMemento.newViewProperties();
++    }
++
++    // These methods run only after GameMemento checks all stored fields.
++    // Subclass fields precede the inherited slots in each array.
++    public boolean matchesViewUndo(Object[] refs, long[] prims) {
++        return tracker == refs[refs.length - 2] && consumers == refs[refs.length - 1]
++                && version == prims[prims.length - 2] && (copyingProps ? 1L : 0L) == prims[prims.length - 1];
++    }
++
++    public void copyViewUndo(Object[] refs, long[] prims) {
++        refs[refs.length - 2] = tracker;
++        refs[refs.length - 1] = consumers;
++        prims[prims.length - 2] = version;
++        prims[prims.length - 1] = copyingProps ? 1L : 0L;
+     }
+
+     public final int getId() {
+@@ -69,7 +87,7 @@ public abstract class TrackableObject implements IIdentifiable, Serializable {
+     }
+
+     public Map<TrackableProperty, Object> getProps() {
+-        return props;
++        return GameMemento.exposeProperties(props);
+     }
+
+     @SuppressWarnings("unchecked")

@@ -1,0 +1,11 @@
+Name:Shredmouth, Captain's Shark
+ManaCost:5 U R
+Types:Legendary Creature Shark
+PT:6/6
+T:Mode$ AttackersDeclared | AttackingPlayer$ You | ValidAttackers$ Creature.Shark | TriggerZones$ Command | Execute$ TrigToken | TriggerDescription$ Eminence — Whenever you attack with one or more Sharks, create a Blood token. This ability triggers only if NICKNAME is in the command zone or on the battlefield.
+T:Mode$ AttackersDeclared | AttackingPlayer$ You | ValidAttackers$ Creature.Shark | TriggerZones$ Battlefield | Execute$ TrigToken | Secondary$ True | TriggerDescription$ Eminence — Whenever you attack with one or more Sharks, create a Blood token. This ability triggers only if NICKNAME is in the command zone or on the battlefield.
+SVar:TrigToken:DB$ Token | TokenScript$ c_a_blood_draw | TokenOwner$ You
+K:First Strike
+S:Mode$ Continuous | Affected$ Creature.Shark+Other+YouCtrl | AddPower$ 3 | AddToughness$ 3 | Description$ Other Sharks you control get +3/+3.
+SVar:PlayMain1:TRUE
+Oracle:Eminence — Whenever you attack with one or more Sharks, create a Blood token. This ability triggers only if Shredmouth is in the command zone or on the battlefield.\nFirst strike\nOther Sharks you control get +3/+3.

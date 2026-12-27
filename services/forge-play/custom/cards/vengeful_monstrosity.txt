@@ -1,0 +1,13 @@
+Name:Vengeful Monstrosity
+ManaCost:3 B B G
+Types:Creature Octopus
+PT:5/4
+T:Mode$ ChangesZone | Origin$ Any | Destination$ Battlefield | ValidCard$ Card.Self | Execute$ TrigCharm | TriggerDescription$ When this creature enters, choose up to one — • Destroy target artifact or enchantment. • Target creature an opponent controls gets -4/-4 until end of turn.
+SVar:TrigCharm:DB$ Charm | MinCharmNum$ 0 | CharmNum$ 1 | Choices$ DBDestroy,DBShrink
+SVar:DBDestroy:DB$ Destroy | ValidTgts$ Artifact,Enchantment | TgtPrompt$ Select target artifact or enchantment | SpellDescription$ Destroy target artifact or enchantment.
+SVar:DBShrink:DB$ Pump | ValidTgts$ Creature.OppCtrl | TgtPrompt$ Select target creature an opponent controls | NumAtt$ -4 | NumDef$ -4 | IsCurse$ True | SpellDescription$ Target creature an opponent controls gets -4/-4 until end of turn.
+A:AB$ Draw | Cost$ 2 Discard<1/CARDNAME> | ActivationZone$ Hand | SorcerySpeed$ True | PrecostDesc$ Flow — | Defined$ You | NumCards$ 1 | RememberDrawn$ True | SubAbility$ DBFlowTrigger | SpellDescription$ Draw a card. When you do, put a +1/+1 counter on target creature you control. Activate only as a sorcery.
+SVar:DBFlowTrigger:DB$ ImmediateTrigger | ConditionDefined$ Remembered | ConditionPresent$ Card | Execute$ TrigFlowCounter | SubAbility$ DBFlowCleanup | TriggerDescription$ When you do, put a +1/+1 counter on target creature you control.
+SVar:TrigFlowCounter:DB$ PutCounter | ValidTgts$ Creature.YouCtrl | TgtPrompt$ Select target creature you control | CounterType$ P1P1 | CounterNum$ 1
+SVar:DBFlowCleanup:DB$ Cleanup | ClearRemembered$ True
+Oracle:When this creature enters, choose up to one —\n• Destroy target artifact or enchantment.\n• Target creature an opponent controls gets -4/-4 until end of turn.\nFlow {2} ({2}, Discard this card: Draw a card. When you do, put a +1/+1 counter on target creature you control. Flow only as a sorcery.)

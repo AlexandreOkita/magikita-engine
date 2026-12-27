@@ -1,0 +1,1117 @@
+diff --git a/forge-core/src/main/java/forge/StaticData.java b/forge-core/src/main/java/forge/StaticData.java
+index 06288444..841387b9 100644
+--- a/forge-core/src/main/java/forge/StaticData.java
++++ b/forge-core/src/main/java/forge/StaticData.java
+@@ -354,6 +354,22 @@ public class StaticData {
+         }
+     }
+
++    // A token or effect can be copied on many sibling lines. Avoid
++    // constructing five requests only when none could load a printing.
++    public boolean missingPlainPrinting(String name, String set) {
++        if (getClass() != StaticData.class || name == null || name.isEmpty()
++                || name.indexOf(CardDb.NameSetSeparator) >= 0 || CardDb.CardRequest.isFoilCardName(name)
++                || (set != null && (set.indexOf(CardDb.NameSetSeparator) >= 0
++                    || org.apache.commons.lang3.StringUtils.isNumeric(set)))) return false;
++        if (cardReader.isLoadingCardsLazily()) {
++            synchronized (lazyLoadLock) {
++                if (!missingLazyCards.contains(name.toLowerCase(Locale.ROOT))) return false;
++            }
++        }
++        return !commonCards.hasPreferredArt(name) && commonCards.hasNoPrintingSource(name)
++                && variantCards.hasNoPrintingSource(name);
++    }
++
+     public boolean lazyLoadCard(String cardName, String setCode) {
+         if (cardName == null || cardName.isEmpty() || !cardReader.isLoadingCardsLazily()) {
+             return false;
+diff --git a/forge-core/src/main/java/forge/card/CardDb.java b/forge-core/src/main/java/forge/card/CardDb.java
+index 5db16a8f..354ccfc3 100644
+--- a/forge-core/src/main/java/forge/card/CardDb.java
++++ b/forge-core/src/main/java/forge/card/CardDb.java
+@@ -1314,6 +1314,14 @@ public final class CardDb implements ICardDatabase, IDeckGenPool {
+         return streamAllCards().filter(EDITION_NON_REPRINT).collect(Collectors.toList());
+     }
+
++    // Probe both indexes used by the printing and edition lookups. Do
++    // not cache the answer. Cards and aliases can be added during play.
++    public boolean hasNoPrintingSource(String name) {
++        String normalized = getNormalizedName(name);
++        return !allCardsByName.containsKey(normalized)
++                && !rulesByPrimaryName.containsKey(normalized);
++    }
++
+     public String getNormalizedName(final String cardName) {
+         // normalize Names first
+         return normalizedNames.getOrDefault(cardName, cardName);
+diff --git a/forge-core/src/main/java/forge/util/Lang.java b/forge-core/src/main/java/forge/util/Lang.java
+index 368b9bc7..e80ebc55 100644
+--- a/forge-core/src/main/java/forge/util/Lang.java
++++ b/forge-core/src/main/java/forge/util/Lang.java
+@@ -214,13 +214,15 @@ public abstract class Lang {
+     }
+
+     public String getNickName(final String name) {
+-        if (name.contains(",")) {
+-            return name.split(",")[0];
+-        }
+-        if (name.contains(":")) {
+-            return name.split(":")[0];
+-        }
+-        return name.split(" ")[0];
++        // Descriptions of copied abilities ask for this on every branch.
++        // Only the first field is used. Preserve delimiter precedence and
++        // split's behavior when the input consists entirely of delimiters.
++        int end = name.indexOf(',');
++        if (end < 0) end = name.indexOf(':');
++        if (end < 0) end = name.indexOf(' ');
++        if (end < 0) return name;
++        if (end == 0) return name.split(name.substring(0, 1))[0];
++        return name.substring(0, end);
+     }
+
+     public String buildValidDesc(Collection<String> valid, boolean multiple) {
+diff --git a/forge-core/src/main/java/forge/util/collect/FCollection.java b/forge-core/src/main/java/forge/util/collect/FCollection.java
+index e0d0e933..07e955f2 100644
+--- a/forge-core/src/main/java/forge/util/collect/FCollection.java
++++ b/forge-core/src/main/java/forge/util/collect/FCollection.java
+@@ -1122,10 +1122,8 @@ public class FCollection<T> implements List<T>, FCollectionView<T>, Cloneable, S
+         hashMask = 0;
+     }
+
+-    private boolean hashContains(final Object value) {
+-        return findHashIndex(value) >= 0;
+-    }
+-
++    // Nonnegative for a hit, otherwise the complement of the first
++    // free slot. Only the insert path uses that slot, on a live table.
+     private int findHashIndex(final Object value) {
+         if (hashTable == null || value == null) {
+             return -1;
+@@ -1138,7 +1136,7 @@ public class FCollection<T> implements List<T>, FCollectionView<T>, Cloneable, S
+         while (true) {
+             final Object current = table[index];
+             if (current == null) {
+-                return -1;
++                return ~index;
+             }
+             if (current == value || value.equals(current)) {
+                 return index;
+@@ -1156,15 +1154,18 @@ public class FCollection<T> implements List<T>, FCollectionView<T>, Cloneable, S
+             buildHashTable(Math.max(list.size() + 1, LAZY_HASH_THRESHOLD + 1));
+         }
+
+-        if (hashContains(value)) {
++        final int slot = findHashIndex(value);
++        if (slot >= 0) {
+             return false;
+         }
+
+         if (hashSize + 1 > hashTable.length - (hashTable.length >>> 2)) {
+             resizeHashTable(hashTable.length << 1);
++            insertHashNoResize(value, hashTable);
++        } else {
++            hashTable[~slot] = value;
++            hashSize++;
+         }
+-
+-        insertHashNoResize(value, hashTable);
+         return true;
+     }
+
+diff --git a/forge-core/src/main/java/forge/util/collect/FSnapshotTable.java b/forge-core/src/main/java/forge/util/collect/FSnapshotTable.java
+index 75ba1135..d1e2f15c 100644
+--- a/forge-core/src/main/java/forge/util/collect/FSnapshotTable.java
++++ b/forge-core/src/main/java/forge/util/collect/FSnapshotTable.java
+@@ -521,6 +521,12 @@ public final class FSnapshotTable<R, C, V> implements Table<R, C, V>, Serializab
+     // table
+     // ======================================================================================================
+
++    // A new Card allocates many tables when taking last-known information.
++    // Share only their initial, immutable, zero-entry snapshots. Every write
++    // (including clearing a nonempty table) still publishes a fresh version.
++    private static final Snap<?, ?, ?> INITIAL_TREE = new SortedSnap<>(SortedSnap.NO_DATA, 0);
++    private static final Snap<?, ?, ?> INITIAL_HASH = new HashSnap<>(HashBasedTable.create());
++
+     private final boolean sorted;
+     private transient volatile Snap<R, C, V> snap;
+
+@@ -531,7 +537,7 @@ public final class FSnapshotTable<R, C, V> implements Table<R, C, V>, Serializab
+
+     /** Replacement for TreeBasedTable.create() */
+     public static <R extends Comparable, C extends Comparable, V> FSnapshotTable<R, C, V> createTree() {
+-        return new FSnapshotTable<R, C, V>(true, new SortedSnap<R, C, V>(SortedSnap.NO_DATA, 0));
++        return new FSnapshotTable<>(true, (Snap<R, C, V>) INITIAL_TREE);
+     }
+
+     /** Replacement for TreeBasedTable.create(table) */
+@@ -543,7 +549,7 @@ public final class FSnapshotTable<R, C, V> implements Table<R, C, V>, Serializab
+
+     /** Replacement for HashBasedTable.create() */
+     public static <R, C, V> FSnapshotTable<R, C, V> createHash() {
+-        return new FSnapshotTable<R, C, V>(false, new HashSnap<R, C, V>(HashBasedTable.<R, C, V>create()));
++        return new FSnapshotTable<>(false, (Snap<R, C, V>) INITIAL_HASH);
+     }
+
+     /** Replacement for HashBasedTable.create(table) */
+diff --git a/forge-game/src/main/java/forge/game/GameEntity.java b/forge-game/src/main/java/forge/game/GameEntity.java
+index d2dd595f..318e65d7 100644
+--- a/forge-game/src/main/java/forge/game/GameEntity.java
++++ b/forge-game/src/main/java/forge/game/GameEntity.java
+@@ -307,7 +307,10 @@ public abstract class GameEntity implements GameObject, IIdentifiable {
+     }
+
+     public boolean hasCounters() {
+-        return !counters.isEmpty();
++        // HashMultiset tracks the total directly. Its isEmpty() goes
++        // through the entry set on every replacement-source probe.
++        // Read live storage: callers may mutate getCounters() in place.
++        return counters instanceof HashMultiset<?> ? counters.size() != 0 : !counters.isEmpty();
+     }
+
+     // get all counters from a card
+diff --git a/forge-game/src/main/java/forge/game/card/Card.java b/forge-game/src/main/java/forge/game/card/Card.java
+index 57f8906c..82065ce3 100644
+--- a/forge-game/src/main/java/forge/game/card/Card.java
++++ b/forge-game/src/main/java/forge/game/card/Card.java
+@@ -339,12 +339,24 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
+     private Map<Long, Player> goad = Maps.newTreeMap();
+
+     private List<GameCommand> leavePlayCommandList = Lists.newArrayList();
+-    private final List<GameCommand> untapCommandList = Lists.newArrayList();
+-    private final List<GameCommand> changeControllerCommandList = Lists.newArrayList();
+-    private final List<GameCommand> unattachCommandList = Lists.newArrayList();
+-    private final List<GameCommand> faceupCommandList = Lists.newArrayList();
+-    private final List<GameCommand> facedownCommandList = Lists.newArrayList();
+-    private final List<GameCommand> phaseOutCommandList = Lists.newArrayList();
++    // These private queues are only needed after registering a command.
++    // The public leave-play and static lists retain stable identities.
++    private static final class CommandQueues implements java.io.Serializable {
++        private static final long serialVersionUID = 1L;
++        final List<GameCommand> untap = Lists.newArrayList();
++        final List<GameCommand> changeController = Lists.newArrayList();
++        final List<GameCommand> unattach = Lists.newArrayList();
++        final List<GameCommand> faceup = Lists.newArrayList();
++        final List<GameCommand> facedown = Lists.newArrayList();
++        final List<GameCommand> phaseOut = Lists.newArrayList();
++    }
++    private CommandQueues commandQueues;
++
++    private CommandQueues commands() {
++        if (commandQueues == null) commandQueues = new CommandQueues();
++        return commandQueues;
++    }
++
+     private final List<Object[]> staticCommandList = Lists.newArrayList();
+
+     // Zone-changing spells should store card's zone here
+@@ -367,19 +379,26 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
+     private int planeswalkerAbilityActivated;
+     private boolean planeswalkerActivationLimitUsed;
+
+-    private final ActivationTable numberTurnActivations = new ActivationTable();
+-    private final ActivationTable numberGameActivations = new ActivationTable();
+-    private final ActivationTable numberAbilityResolved = new ActivationTable();
++    private ActivationTable numberTurnActivations;
++    private ActivationTable numberGameActivations;
++    private ActivationTable numberAbilityResolved;
+
+-    private final Map<SpellAbility, List<String>> chosenModesTurn = Maps.newHashMap();
+-    private final Map<SpellAbility, List<String>> chosenModesGame = Maps.newHashMap();
+-    private final Map<SpellAbility, List<String>> chosenModesYourCombat = Maps.newHashMap();
+-    private final Map<SpellAbility, List<String>> chosenModesYourLastCombat = Maps.newHashMap();
++    // Most cards have never had modes selected. Keep this history off
++    // their snapshot graph until the first choice. Rollback can restore
++    // the null reference or the existing history and its nested lists.
++    private static final class ModeHistory implements java.io.Serializable {
++        private static final long serialVersionUID = 1L;
++        private final Map<SpellAbility, List<String>> turn = Maps.newHashMap();
++        private final Map<SpellAbility, List<String>> game = Maps.newHashMap();
++        private final Map<SpellAbility, List<String>> yourCombat = Maps.newHashMap();
++        private final Map<SpellAbility, List<String>> yourLastCombat = Maps.newHashMap();
+
+-    private final Table<SpellAbility, StaticAbility, List<String>> chosenModesTurnStatic = FSnapshotTable.createHash();
+-    private final Table<SpellAbility, StaticAbility, List<String>> chosenModesGameStatic = FSnapshotTable.createHash();
+-    private final Table<SpellAbility, StaticAbility, List<String>> chosenModesYourCombatStatic = FSnapshotTable.createHash();
+-    private final Table<SpellAbility, StaticAbility, List<String>> chosenModesYourLastCombatStatic = FSnapshotTable.createHash();
++        private final Table<SpellAbility, StaticAbility, List<String>> turnStatic = FSnapshotTable.createHash();
++        private final Table<SpellAbility, StaticAbility, List<String>> gameStatic = FSnapshotTable.createHash();
++        private final Table<SpellAbility, StaticAbility, List<String>> yourCombatStatic = FSnapshotTable.createHash();
++        private final Table<SpellAbility, StaticAbility, List<String>> yourLastCombatStatic = FSnapshotTable.createHash();
++    }
++    private ModeHistory modeHistory;
+
+     private ReplacementEffect shieldCounterReplaceDamage = null;
+     private ReplacementEffect shieldCounterReplaceDestroy = null;
+@@ -1092,19 +1111,26 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
+     }
+
+     public final boolean isTransformable() {
+-        return getRules() != null && getRules().isTransformable();
++        final CardRules rules = getRules();
++        return rules != null && rules.isTransformable();
+     }
+
+     public final boolean isMeldable() {
+-        return getRules() != null && getRules().getSplitType() == CardSplitType.Meld;
++        final CardRules rules = getRules();
++        return rules != null && rules.getSplitType() == CardSplitType.Meld;
+     }
+
+     public final boolean isModal() {
+-        return getRules() != null && getRules().getSplitType() == CardSplitType.Modal;
++        final CardRules rules = getRules();
++        return rules != null && rules.getSplitType() == CardSplitType.Modal;
+     }
+
+     public final boolean isDoubleFaced() {
+-        return isTransformable() || isMeldable();
++        return isDoubleFaced(getRules());
++    }
++
++    static boolean isDoubleFaced(final CardRules rules) {
++        return rules != null && (rules.isTransformable() || rules.getSplitType() == CardSplitType.Meld);
+     }
+
+     public final boolean isFlipCard() {
+@@ -1112,8 +1138,12 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
+     }
+
+     public final boolean isSplitCard() {
++        return isSplitCard(getRules());
++    }
++
++    final boolean isSplitCard(final CardRules rules) {
+         // Normal Split Cards, these need to return true before Split States are added
+-        if (getRules() != null && getRules().getSplitType() == CardSplitType.Split) {
++        if (rules != null && rules.getSplitType() == CardSplitType.Split) {
+             return true;
+         }
+         // in case or clones or copies
+@@ -1946,7 +1976,8 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
+
+     @Override
+     public final void setCounters(final Multiset<CounterType> allCounters) {
+-        boolean changed = counters.contains(CounterEnumType.MANABOND) || counters.elementSet().stream().anyMatch(CounterType::isKeywordCounter);
++        boolean changed = !counters.isEmpty() && (counters.contains(CounterEnumType.MANABOND)
++                || counters.elementSet().stream().anyMatch(CounterType::isKeywordCounter));
+         counters = allCounters;
+         view.updateCounters(this);
+
+@@ -3578,22 +3609,22 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
+     }
+
+     public final void addUntapCommand(final GameCommand c) {
+-        untapCommandList.add(c);
++        commands().untap.add(c);
+     }
+     public final void addUnattachCommand(final GameCommand c) {
+-        unattachCommandList.add(c);
++        commands().unattach.add(c);
+     }
+     public final void addFaceupCommand(final GameCommand c) {
+-        faceupCommandList.add(c);
++        commands().faceup.add(c);
+     }
+     public final void addFacedownCommand(final GameCommand c) {
+-        facedownCommandList.add(c);
++        commands().facedown.add(c);
+     }
+     public final void addChangeControllerCommand(final GameCommand c) {
+-        changeControllerCommandList.add(c);
++        commands().changeController.add(c);
+     }
+     public final void addPhaseOutCommand(final GameCommand c) {
+-        phaseOutCommandList.add(c);
++        commands().phaseOut.add(c);
+     }
+     public final void addLeavesPlayCommand(final GameCommand c) {
+         leavePlayCommandList.add(c);
+@@ -3620,40 +3651,46 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
+         leavePlayCommandList.clear();
+     }
+     public final void runUntapCommands() {
+-        for (final GameCommand c : untapCommandList) {
++        if (commandQueues == null) return;
++        for (final GameCommand c : commandQueues.untap) {
+             c.run();
+         }
+-        untapCommandList.clear();
++        commandQueues.untap.clear();
+     }
+     public final void runUnattachCommands() {
+-        for (final GameCommand c : unattachCommandList) {
++        if (commandQueues == null) return;
++        for (final GameCommand c : commandQueues.unattach) {
+             c.run();
+         }
+-        unattachCommandList.clear();
++        commandQueues.unattach.clear();
+     }
+     public final void runFaceupCommands() {
+-        for (final GameCommand c : faceupCommandList) {
++        if (commandQueues == null) return;
++        for (final GameCommand c : commandQueues.faceup) {
+             c.run();
+         }
+-        faceupCommandList.clear();
++        commandQueues.faceup.clear();
+     }
+     public final void runFacedownCommands() {
+-        for (final GameCommand c : facedownCommandList) {
++        if (commandQueues == null) return;
++        for (final GameCommand c : commandQueues.facedown) {
+             c.run();
+         }
+-        facedownCommandList.clear();
++        commandQueues.facedown.clear();
+     }
+     public final void runChangeControllerCommands() {
+-        for (final GameCommand c : changeControllerCommandList) {
++        if (commandQueues == null) return;
++        for (final GameCommand c : commandQueues.changeController) {
+             c.run();
+         }
+-        changeControllerCommandList.clear();
++        commandQueues.changeController.clear();
+     }
+     public final void runPhaseOutCommands() {
+-        for (final GameCommand c : phaseOutCommandList) {
++        if (commandQueues == null) return;
++        for (final GameCommand c : commandQueues.phaseOut) {
+             c.run();
+         }
+-        phaseOutCommandList.clear();
++        commandQueues.phaseOut.clear();
+     }
+
+     public final void setSickness(boolean sickness0) {
+@@ -4205,6 +4242,8 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
+         return getColor(currentState);
+     }
+     public final ColorSet getColor(CardState state) {
++        // Last-known copies usually have only their printed colors.
++        if (!hasChangedCardColors()) return state.getColor();
+         byte colors = state.getColor().getColor();
+         for (final CardColor cc : Iterables.concat(changedCardColorsByText.values(), changedCardColorsCharacterDefining.values(), changedCardColors.values())) {
+             if (cc.additional()) {
+@@ -4433,8 +4472,16 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
+         return changed;
+     }
+
++    // Last-known copies often have no layer 7 overrides. Custom cards
++    // can override getPTIterable(), so always consult it for subclasses.
++    private boolean hasNoPTOverrides() {
++        return getClass() == Card.class && newPTText.isEmpty()
++                && newPTCharacterDefining.isEmpty() && newPT.isEmpty();
++    }
++
+     public final int getCurrentPower() {
+         int total = getBasePower();
++        if (hasNoPTOverrides()) return total;
+         for (Pair<Integer, Integer> p : getPTIterable()) {
+             if (p.getLeft() != null) {
+                 total = p.getLeft();
+@@ -4478,6 +4525,7 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
+
+     public final int getCurrentToughness() {
+         int total = getBaseToughness();
++        if (hasNoPTOverrides()) return total;
+         for (Pair<Integer, Integer> p : getPTIterable()) {
+             if (p.getRight() != null) {
+                 total = p.getRight();
+@@ -4569,9 +4617,11 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
+     }
+
+     public final int getTempPowerBoost() {
++        if (boostPT.isEmpty()) return 0;
+         return boostPT.values().stream().mapToInt(Pair::getLeft).sum();
+     }
+     public final int getTempToughnessBoost() {
++        if (boostPT.isEmpty()) return 0;
+         return boostPT.values().stream().mapToInt(Pair::getRight).sum();
+     }
+
+@@ -5296,6 +5346,14 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
+     }
+     public final void updateKeywordsCache(final CardState state) {
+         KeywordCollection keywords = new KeywordCollection();
++        // A land type change can remove intrinsic keywords but cannot grant
++        // any. Preserve the fresh cache identity used by the ability caches.
++        if (state.getIntrinsicKeywords().isEmpty() && changedCardKeywordsByText.isEmpty()
++                && changedCardKeywordsByWord.isEmpty() && changedCardKeywords.isEmpty()
++                && !hasState(CardStateName.LeftSplit) && !hasState(CardStateName.RightSplit)) {
++            state.setCachedKeywords(keywords);
++            return;
++        }
+
+         // Layer 1
+         keywords.insertAll(state.getIntrinsicKeywords());
+@@ -5308,7 +5366,21 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
+             }
+         }
+
+-        keywords.applyChanges(getChangedCardKeywordsList(state));
++        if (getClass() != Card.class || (changedCardKeywordsByText.isEmpty()
++                && changedCardKeywordsByWord.isEmpty() && changedCardKeywords.isEmpty())) {
++            keywords.applyChanges(getChangedCardKeywordsList(state));
++        } else {
++            // Get the same four layer snapshots before invoking any change.
++            // Apply them in order without constructing a concatenating iterator.
++            var text = changedCardKeywordsByText.values();
++            KeywordsChange word = changedCardKeywordsByWord;
++            var land = state.getLandTraitChanges();
++            var abilities = changedCardKeywords.values();
++            if (!text.isEmpty()) keywords.applyChanges(text);
++            word.applyKeywords(keywords);
++            keywords.applyChanges(land);
++            if (!abilities.isEmpty()) keywords.applyChanges(abilities);
++        }
+
+         // remove Can't have keywords
+         for (Keyword k : getCantHaveKeyword()) {
+@@ -5422,7 +5494,10 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
+         return getAmountOfKeyword(k, currentState);
+     }
+     public final int getAmountOfKeyword(final String k, CardState state) {
+-        int count = Iterables.frequency(this.getHiddenExtrinsicKeywords(), k);
++        // Do not build a concatenated iterator for each stat query when
++        // there are no hidden keywords. Count duplicates exactly as before.
++        int count = hiddenExtrinsicKeywords.isEmpty() ? 0 : Iterables.frequency(getHiddenExtrinsicKeywords(), k);
++        if (getUnhiddenKeywords(state).isEmpty()) return count;
+         CountKeywordVisitor visitor = new CountKeywordVisitor(k);
+         visitKeywords(state, visitor);
+         return count + visitor.getCount();
+@@ -7291,12 +7366,14 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
+     public void onEndOfCombat(final Player active) {
+         setEnlistedThisCombat(false);
+         if (this.getController().equals(active)) {
+-            chosenModesYourLastCombat.clear();
+-            chosenModesYourLastCombatStatic.clear();
+-            chosenModesYourLastCombat.putAll(chosenModesYourCombat);
+-            chosenModesYourLastCombatStatic.putAll(chosenModesYourCombatStatic);
+-            chosenModesYourCombat.clear();
+-            chosenModesYourCombatStatic.clear();
++            if (modeHistory != null) {
++                modeHistory.yourLastCombat.clear();
++                modeHistory.yourLastCombatStatic.clear();
++                modeHistory.yourLastCombat.putAll(modeHistory.yourCombat);
++                modeHistory.yourLastCombatStatic.putAll(modeHistory.yourCombatStatic);
++                modeHistory.yourCombat.clear();
++                modeHistory.yourCombatStatic.clear();
++            }
+             updateAbilityTextForView();
+         }
+     }
+@@ -7428,7 +7505,8 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
+     }
+
+     public CardRules getRules() {
+-        return getPaperCard() == null ? null : getPaperCard().getRules();
++        final IPaperCard paper = getPaperCard();
++        return paper == null ? null : paper.getRules();
+     }
+     public void updateRulesView() {
+         currentState.getView().updateRulesText(getRules());
+@@ -7657,6 +7735,8 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
+         final String name = getName();
+         final String set = getSetCode();
+
++        if (StringUtils.isEmpty(name) || StaticData.instance().missingPlainPrinting(name, set)) return null;
++
+         if (StringUtils.isNotBlank(set)) {
+             cp = StaticData.instance().getVariantCards().getCard(name, set);
+             if (cp != null) {
+@@ -7856,47 +7936,74 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
+     }
+
+     public boolean activatedThisTurn() {
+-        return !numberTurnActivations.isEmpty();
++        return numberTurnActivations != null && !numberTurnActivations.isEmpty();
+     }
+
+     public void addAbilityActivated(SpellAbility ability) {
+-        numberTurnActivations.add(ability);
+-        numberGameActivations.add(ability);
++        turnActivations().add(ability);
++        gameActivations().add(ability);
+
+         if (ability.isPwAbility()) {
+             addPlaneswalkerAbilityActivated();
+         }
+     }
+
++    // Avoid constructing three empty tables on every card encountered
++    // during a sibling rollout. Public getters still return live tables.
++    final void copyActivationHistoryTo(Card target) {
++        final boolean custom = getClass() != Card.class || target.getClass() != Card.class;
++        if (custom || (numberTurnActivations != null && !numberTurnActivations.isEmpty())) {
++            target.getAbilityActivatedThisTurn().putAll(getAbilityActivatedThisTurn());
++        }
++        if (custom || (numberGameActivations != null && !numberGameActivations.isEmpty())) {
++            target.getAbilityActivatedThisGame().putAll(getAbilityActivatedThisGame());
++        }
++        if (custom || (numberAbilityResolved != null && !numberAbilityResolved.isEmpty())) {
++            target.getAbilityResolvedThisTurn().putAll(getAbilityResolvedThisTurn());
++        }
++    }
++
+     public ActivationTable getAbilityActivatedThisTurn() {
++        return turnActivations();
++    }
++    private ActivationTable turnActivations() {
++        if (numberTurnActivations == null) numberTurnActivations = new ActivationTable();
+         return numberTurnActivations;
+     }
+     public ActivationTable getAbilityActivatedThisGame() {
++        return gameActivations();
++    }
++    private ActivationTable gameActivations() {
++        if (numberGameActivations == null) numberGameActivations = new ActivationTable();
+         return numberGameActivations;
+     }
+     public ActivationTable getAbilityResolvedThisTurn() {
++        return resolvedAbilities();
++    }
++    private ActivationTable resolvedAbilities() {
++        if (numberAbilityResolved == null) numberAbilityResolved = new ActivationTable();
+         return numberAbilityResolved;
+     }
+
+     public int getAbilityActivatedThisTurn(SpellAbility ability) {
+-        return numberTurnActivations.get(ability);
++        return turnActivations().get(ability);
+     }
+     public int getAbilityActivatedThisGame(SpellAbility ability) {
+-        return numberGameActivations.get(ability);
++        return gameActivations().get(ability);
+     }
+     public int getAbilityResolvedThisTurn(SpellAbility ability) {
+-        return numberAbilityResolved.get(ability);
++        return resolvedAbilities().get(ability);
+     }
+
+     public void addAbilityResolved(SpellAbility ability) {
+-        numberAbilityResolved.add(ability);
++        resolvedAbilities().add(ability);
+     }
+     public Multiset<Player> getAbilityResolvedThisTurnActivators(SpellAbility ability) {
+-        return numberAbilityResolved.getActivators(ability);
++        return resolvedAbilities().getActivators(ability);
+     }
+
+     public void resetAbilityResolvedThisTurn() {
+-        numberAbilityResolved.clear();
++        if (numberAbilityResolved != null) numberAbilityResolved.clear();
+     }
+
+     public List<String> getChosenModes(SpellAbility ability, String type) {
+@@ -7913,21 +8020,22 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
+             }
+         }
+
++        if (modeHistory == null && type != null) return null;
+         if (type.equals("ThisTurn")) {
+             if (ability.getGrantorStatic() != null) {
+-                return chosenModesTurnStatic.get(original, ability.getGrantorStatic());
++                return modeHistory.turnStatic.get(original, ability.getGrantorStatic());
+             }
+-            return chosenModesTurn.get(original);
++            return modeHistory.turn.get(original);
+         } else if (type.equals("ThisGame")) {
+             if (ability.getGrantorStatic() != null) {
+-                return chosenModesGameStatic.get(original, ability.getGrantorStatic());
++                return modeHistory.gameStatic.get(original, ability.getGrantorStatic());
+             }
+-            return chosenModesGame.get(original);
++            return modeHistory.game.get(original);
+         } else if (type.equals("YourLastCombat")) {
+             if (ability.getGrantorStatic() != null) {
+-                return chosenModesYourLastCombatStatic.get(original, ability.getGrantorStatic());
++                return modeHistory.yourLastCombatStatic.get(original, ability.getGrantorStatic());
+             }
+-            return chosenModesYourLastCombat.get(original);
++            return modeHistory.yourLastCombat.get(original);
+         }
+         return null;
+     }
+@@ -7946,44 +8054,46 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
+             }
+         }
+
++        if (modeHistory == null) modeHistory = new ModeHistory();
+         if (ability.getGrantorStatic() != null) {
+-            List<String> result = chosenModesTurnStatic.get(original, ability.getGrantorStatic());
++            List<String> result = modeHistory.turnStatic.get(original, ability.getGrantorStatic());
+             if (result == null) {
+                 result = Lists.newArrayList();
+-                chosenModesTurnStatic.put(original, ability.getGrantorStatic(), result);
++                modeHistory.turnStatic.put(original, ability.getGrantorStatic(), result);
+             }
+             result.add(mode);
+-            result = chosenModesGameStatic.get(original, ability.getGrantorStatic());
++            result = modeHistory.gameStatic.get(original, ability.getGrantorStatic());
+             if (result == null) {
+                 result = Lists.newArrayList();
+-                chosenModesGameStatic.put(original, ability.getGrantorStatic(), result);
++                modeHistory.gameStatic.put(original, ability.getGrantorStatic(), result);
+             }
+             result.add(mode);
+             if (yourCombat) {
+-                result = chosenModesYourCombatStatic.get(original, ability.getGrantorStatic());
++                result = modeHistory.yourCombatStatic.get(original, ability.getGrantorStatic());
+                 if (result == null) {
+                     result = Lists.newArrayList();
+-                    chosenModesYourCombatStatic.put(original, ability.getGrantorStatic(), result);
++                    modeHistory.yourCombatStatic.put(original, ability.getGrantorStatic(), result);
+                 }
+             }
+         } else {
+-            List<String> result = chosenModesTurn.computeIfAbsent(original, k -> Lists.newArrayList());
++            List<String> result = modeHistory.turn.computeIfAbsent(original, k -> Lists.newArrayList());
+             result.add(mode);
+
+-            result = chosenModesGame.computeIfAbsent(original, k -> Lists.newArrayList());
++            result = modeHistory.game.computeIfAbsent(original, k -> Lists.newArrayList());
+             result.add(mode);
+
+             if (yourCombat) {
+-                result = chosenModesYourCombat.computeIfAbsent(original, k -> Lists.newArrayList());
++                result = modeHistory.yourCombat.computeIfAbsent(original, k -> Lists.newArrayList());
+                 result.add(mode);
+             }
+         }
+     }
+
+     public void resetChosenModeTurn() {
+-        boolean updateView = !chosenModesTurn.isEmpty() || !chosenModesTurnStatic.isEmpty();
+-        chosenModesTurn.clear();
+-        chosenModesTurnStatic.clear();
++        if (modeHistory == null) return;
++        boolean updateView = !modeHistory.turn.isEmpty() || !modeHistory.turnStatic.isEmpty();
++        modeHistory.turn.clear();
++        modeHistory.turnStatic.clear();
+         if (updateView) {
+             updateAbilityTextForView();
+         }
+@@ -8007,7 +8117,7 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
+     public void resetActivationsPerTurn() {
+         planeswalkerAbilityActivated = 0;
+         planeswalkerActivationLimitUsed = false;
+-        numberTurnActivations.clear();
++        if (numberTurnActivations != null) numberTurnActivations.clear();
+     }
+
+     public void addCanBlockAdditional(int n, long timestamp) {
+diff --git a/forge-game/src/main/java/forge/game/card/CardChangedWords.java b/forge-game/src/main/java/forge/game/card/CardChangedWords.java
+index 0f7d7003..a2b32600 100644
+--- a/forge-game/src/main/java/forge/game/card/CardChangedWords.java
++++ b/forge-game/src/main/java/forge/game/card/CardChangedWords.java
+@@ -24,7 +24,15 @@ public final class CardChangedWords extends ForwardingMap<String, String> {
+         }
+     }
+
+-    private final Table<Long, Long, WordHolder> map = TreeBasedTable.create();
++    // A last-known card owns two word maps, usually without a single
++    // text effect. Keep the exposed result cache live even while there
++    // is no private, timestamp-ordered change history.
++    private Table<Long, Long, WordHolder> map;
++
++    private Table<Long, Long, WordHolder> changes() {
++        if (map == null) map = TreeBasedTable.create();
++        return map;
++    }
+
+     private boolean isDirty = false;
+     private Map<String, String> resultCache = Maps.newHashMap();
+@@ -34,33 +42,33 @@ public final class CardChangedWords extends ForwardingMap<String, String> {
+
+     public Long addEmpty(final long timestamp, final long staticId) {
+         final Long stamp = timestamp;
+-        map.put(stamp, staticId, new WordHolder()); // Table doesn't allow null value
++        changes().put(stamp, staticId, new WordHolder()); // Table doesn't allow null value
+         isDirty = true;
+         return stamp;
+     }
+
+     public Long add(final long timestamp, final long staticId, final String originalWord, final String newWord) {
+         final Long stamp = timestamp;
+-        map.put(stamp, staticId, new WordHolder(originalWord, newWord));
++        changes().put(stamp, staticId, new WordHolder(originalWord, newWord));
+         isDirty = true;
+         return stamp;
+     }
+
+     public boolean remove(final Long timestamp, final long staticId) {
+         isDirty = true;
+-        return map.remove(timestamp, staticId) != null;
++        return map != null && map.remove(timestamp, staticId) != null;
+     }
+
+     @Override
+     public void clear() {
+         super.clear();
+-        map.clear();
++        if (map != null) map.clear();
+         isDirty = true;
+     }
+
+     void copyFrom(final CardChangedWords other) {
+-        map.clear();
+-        map.putAll(other.map);
++        if (map != null) map.clear();
++        if (other.map != null && !other.map.isEmpty()) changes().putAll(other.map);
+         isDirty = true;
+     }
+
+@@ -79,6 +87,10 @@ public final class CardChangedWords extends ForwardingMap<String, String> {
+     private void refreshCache() {
+         if (isDirty) {
+             resultCache.clear();
++            if (map == null) {
++                isDirty = false;
++                return;
++            }
+             for (final WordHolder ccw : this.map.values()) {
+                 // is empty pair is for resetting the data, it is done for Volrath’s Shapeshifter
+                 if (ccw.clear) {
+diff --git a/forge-game/src/main/java/forge/game/card/CardCopyService.java b/forge-game/src/main/java/forge/game/card/CardCopyService.java
+index 6e9f47ac..54e86f2a 100644
+--- a/forge-game/src/main/java/forge/game/card/CardCopyService.java
++++ b/forge-game/src/main/java/forge/game/card/CardCopyService.java
+@@ -181,7 +181,8 @@ public class CardCopyService {
+         if (in == null) {
+             return null;
+         }
+-        List<Card> result = Lists.newArrayList();
++        List<Card> result = in instanceof java.util.Collection<?> cards
++                ? new java.util.ArrayList<>(cards.size()) : Lists.newArrayList();
+         for (final Card c : in) {
+             result.add(new CardCopyService(c).getLKICopy(cachedMap));
+         }
+@@ -235,10 +236,20 @@ public class CardCopyService {
+         Sentry.addBreadcrumb(bread);
+
+         final Card newCopy;
+-        if(copyFrom instanceof DetachedCardEffect)
++        // A token without a printing can miss five database lookups each
++        // time getRules() runs. Reuse only that miss, only for these exact
++        // lookup arguments and only while building this particular LKI.
++        final String missingName;
++        final String missingSet;
++        if (copyFrom instanceof DetachedCardEffect) {
+             newCopy = new DetachedCardEffect((DetachedCardEffect) copyFrom, false);
+-        else
+-            newCopy = new Card(copyFrom.getId(), copyFrom.getPaperCard(), copyFrom.getGame(), null, true);
++            missingName = missingSet = null;
++        } else {
++            final var paper = copyFrom.getPaperCard();
++            newCopy = new Card(copyFrom.getId(), paper, copyFrom.getGame(), null, true);
++            missingName = paper == null && copyFrom.getClass() == Card.class ? copyFrom.getName() : null;
++            missingSet = missingName == null ? null : copyFrom.getSetCode();
++        }
+         cachedMap.put(copyFrom.getId(), newCopy);
+         newCopy.setSetCode(copyFrom.getSetCode());
+         newCopy.setOwner(copyFrom.getOwner());
+@@ -254,11 +265,13 @@ public class CardCopyService {
+         // copy EffectSource for description
+         newCopy.setEffectSource(getLKICopy(copyFrom.getEffectSource(), cachedMap));
+
++        final boolean unprinted = missingName != null && missingName.equals(copyFrom.getName())
++                && java.util.Objects.equals(missingSet, copyFrom.getSetCode());
+         if (copyFrom.isFlipCard()) {
+             newCopy.getState(CardStateName.Original).copyFrom(copyFrom.getState(CardStateName.Original), true);
+             newCopy.addAlternateState(CardStateName.Flipped, false);
+             newCopy.getState(CardStateName.Flipped).copyFrom(copyFrom.getState(CardStateName.Flipped), true);
+-        } else if (copyFrom.isTransformable()) {
++        } else if (!unprinted && copyFrom.isTransformable()) {
+             newCopy.getState(CardStateName.Original).copyFrom(copyFrom.getState(CardStateName.Original), true);
+             newCopy.addAlternateState(CardStateName.Backside, false);
+             newCopy.getState(CardStateName.Backside).copyFrom(copyFrom.getState(CardStateName.Backside), true);
+@@ -270,7 +283,7 @@ public class CardCopyService {
+             newCopy.getState(CardStateName.Original).copyFrom(copyFrom.getState(CardStateName.Original), true);
+             newCopy.addAlternateState(CardStateName.PreparedSpell, false);
+             newCopy.getState(CardStateName.PreparedSpell).copyFrom(copyFrom.getState(CardStateName.PreparedSpell), true);
+-        } else if (copyFrom.isSplitCard()) {
++        } else if (unprinted ? copyFrom.isSplitCard(null) : copyFrom.isSplitCard()) {
+             newCopy.getState(CardStateName.Original).copyFrom(copyFrom.getState(CardStateName.Original), true);
+             newCopy.addAlternateState(CardStateName.LeftSplit, false);
+             newCopy.getState(CardStateName.LeftSplit).copyFrom(copyFrom.getState(CardStateName.LeftSplit), true);
+@@ -289,7 +302,12 @@ public class CardCopyService {
+             newCopy.setType(new CardType(copyFrom.getFaceDownState().getType()));
+         }
+         // prevent StackDescription from revealing face
+-        newCopy.updateStateForView();
++        if (missingName != null && missingName.equals(newCopy.getName())
++                && java.util.Objects.equals(missingSet, newCopy.getSetCode())) {
++            newCopy.getView().updateState(newCopy, null);
++        } else {
++            newCopy.updateStateForView();
++        }
+         copyAbilityText(copyFrom.getView(), newCopy.getView());
+
+         /*
+@@ -311,7 +329,10 @@ public class CardCopyService {
+         newCopy.setPTBoost(copyFrom.getPTBoostTable());
+
+         newCopy.copyFrom(copyFrom);
+-        newCopy.setCounters(HashMultiset.create(copyFrom.getCounters()));
++        // Keep the normal view and power/toughness updates even when there are
++        // no counters. A newly constructed Card already owns an empty multiset.
++        newCopy.setCounters(copyFrom.getCounters().isEmpty() && newCopy.getCounters().isEmpty()
++                ? newCopy.getCounters() : HashMultiset.create(copyFrom.getCounters()));
+
+         newCopy.setColor(copyFrom.getColor());
+         newCopy.setPhasedOut(copyFrom.getPhasedOut());
+@@ -336,7 +357,10 @@ public class CardCopyService {
+         newCopy.getBlockedThisTurn().addAll(copyFrom.getBlockedThisTurn());
+         newCopy.getBlockedByThisTurn().addAll(copyFrom.getBlockedByThisTurn());
+
+-        newCopy.setAttachedCards(getLKICopyList(copyFrom.getAttachedCards(), cachedMap));
++        // The regular setter normalizes an empty collection to null. Avoid
++        // filtering, copying and then discarding three empty collections.
++        newCopy.setAttachedCards(copyFrom.getAllAttachedCards().isEmpty() ? null
++                : getLKICopyList(copyFrom.getAttachedCards(), cachedMap));
+         newCopy.setEntityAttachedTo(getLKICopy(copyFrom.getEntityAttachedTo(), cachedMap));
+
+         newCopy.setCopiedPermanent(copyFrom.getCopiedPermanent());
+@@ -410,9 +434,7 @@ public class CardCopyService {
+         newCopy.setMilled(copyFrom.wasMilled());
+         newCopy.setSurveilled(copyFrom.wasSurveilled());
+
+-        newCopy.getAbilityActivatedThisTurn().putAll(copyFrom.getAbilityActivatedThisTurn());
+-        newCopy.getAbilityActivatedThisGame().putAll(copyFrom.getAbilityActivatedThisGame());
+-        newCopy.getAbilityResolvedThisTurn().putAll(copyFrom.getAbilityResolvedThisTurn());
++        copyFrom.copyActivationHistoryTo(newCopy);
+
+         if (copyFrom.getGame().getCombat() != null && copyFrom.isPermanent()) {
+             newCopy.setCombatLKI(copyFrom.getGame().getCombat().saveLKI(newCopy));
+diff --git a/forge-game/src/main/java/forge/game/card/CardView.java b/forge-game/src/main/java/forge/game/card/CardView.java
+index 402cf50e..1b3f1376 100644
+--- a/forge-game/src/main/java/forge/game/card/CardView.java
++++ b/forge-game/src/main/java/forge/game/card/CardView.java
+@@ -992,10 +992,14 @@ public class CardView extends GameEntityView {
+     }
+
+     void updateState(Card c) {
++        updateState(c, c.getRules());
++    }
++
++    void updateState(Card c, final CardRules rules) {
+         updateName(c);
+         updateZoneText(c);
+         updateDamage(c);
+-        updateSpecialize(c);
++        set(TrackableProperty.CanSpecialize, rules != null && rules.getSplitType() == CardSplitType.Specialize);
+         updateRingLevel(c);
+         updateMarkerText(c);
+
+@@ -1003,11 +1007,12 @@ public class CardView extends GameEntityView {
+             updateIntensity(c);
+         }
+
+-        if (getBackup() == null && !c.isFaceDown() && (c.isDoubleFaced() || c.isFlipCard() || c.isAdventureCard() || c.isCloned())) {
++        final boolean doubleFaced = Card.isDoubleFaced(rules);
++        if (getBackup() == null && !c.isFaceDown() && (doubleFaced || c.isFlipCard() || c.isAdventureCard() || c.isCloned())) {
+             set(TrackableProperty.PaperCardBackup, c.getPaperCard());
+         }
+
+-        boolean isSplitCard = c.isSplitCard();
++        boolean isSplitCard = c.isSplitCard(rules);
+         set(TrackableProperty.Cloned, c.isCloned());
+         set(TrackableProperty.SplitCard, isSplitCard);
+         set(TrackableProperty.FlipCard, c.isFlipCard());
+@@ -1015,8 +1020,8 @@ public class CardView extends GameEntityView {
+         set(TrackableProperty.Facedown, c.isFaceDown());
+         set(TrackableProperty.Foretold, c.isForetold());
+         set(TrackableProperty.Secondary, c.hasState(CardStateName.Secondary));
+-        set(TrackableProperty.DoubleFaced, c.isDoubleFaced());
+-        set(TrackableProperty.Modal, c.isModal());
++        set(TrackableProperty.DoubleFaced, doubleFaced);
++        set(TrackableProperty.Modal, rules != null && rules.getSplitType() == CardSplitType.Modal);
+         set(TrackableProperty.Room, c.isRoom());
+         set(TrackableProperty.FacedownImageKey, c.getFacedownImageKey());
+
+@@ -1090,7 +1095,7 @@ public class CardView extends GameEntityView {
+
+         CardState alternateState = isSplitCard && isFaceDown() ? c.getState(CardStateName.RightSplit) : c.getAlternateState();
+
+-        if ((isSplitCard || c.isDoubleFaced()) && isFaceDown()) {
++        if ((isSplitCard || doubleFaced) && isFaceDown()) {
+             // face-down (e.g. manifested) split cards should show the original face on their flip side
+             alternateState = c.getState(CardStateName.Original);
+         }
+@@ -1585,14 +1590,29 @@ public class CardView extends GameEntityView {
+             return get(TrackableProperty.AbilityText);
+         }
+         void updateAbilityText(Card c, CardState state) {
+-            set(TrackableProperty.AbilityText, c.getAbilityText(state));
++            // Like DummyCardStateView, omit only presentation text during a
++            // speculative line. Keyword caches and mana state still update.
++            if (!forge.util.SimMark.active()) {
++                set(TrackableProperty.AbilityText, c.getAbilityText(state));
++            }
+         }
+         void updateKeywords(Card c, CardState state) {
+             c.updateKeywordsCache(state);
+-            set(TrackableProperty.Keywords, state.getCachedKeywords().getView());
+-            // deeper check for Idris
+-            set(TrackableProperty.HasAnnihilator, c.hasKeyword(Keyword.ANNIHILATOR, state) || state.getTriggers().anyMatch(t -> t.isKeyword(Keyword.ANNIHILATOR)));
+-            set(TrackableProperty.HasWard, c.hasKeyword(Keyword.WARD, state) || state.getTriggers().anyMatch(t -> t.isKeyword(Keyword.WARD)));
++            // Detached LKI views have no tracker to queue changes. Their empty
++            // keyword view is the property default and set() removes it anyway.
++            set(TrackableProperty.Keywords, tracker == null && state.getCachedKeywords().isEmpty()
++                    ? null : state.getCachedKeywords().getView());
++            // Idris can acquire either keyword via triggers. Build the ordered
++            // trigger list at most once, without retaining it across updates.
++            boolean annihilator = c.hasKeyword(Keyword.ANNIHILATOR, state);
++            boolean ward = c.hasKeyword(Keyword.WARD, state);
++            if (!annihilator || !ward) {
++                final var triggers = state.getTriggers();
++                if (!annihilator) annihilator = triggers.anyMatch(t -> t.isKeyword(Keyword.ANNIHILATOR));
++                if (!ward) ward = triggers.anyMatch(t -> t.isKeyword(Keyword.WARD));
++            }
++            set(TrackableProperty.HasAnnihilator, annihilator);
++            set(TrackableProperty.HasWard, ward);
+             updateAbilityText(c, state);
+             //update Trackable Mana Color for BG Colors
+             updateManaColorBG(state);
+diff --git a/forge-game/src/main/java/forge/game/keyword/KeywordCollection.java b/forge-game/src/main/java/forge/game/keyword/KeywordCollection.java
+index 73bbdf28..d8797c08 100644
+--- a/forge-game/src/main/java/forge/game/keyword/KeywordCollection.java
++++ b/forge-game/src/main/java/forge/game/keyword/KeywordCollection.java
+@@ -3,7 +3,6 @@ package forge.game.keyword;
+ import java.util.Collection;
+ import java.util.Iterator;
+ import java.util.List;
+-import java.util.stream.Collectors;
+
+ import com.google.common.collect.Lists;
+ import com.google.common.collect.Multimap;
+@@ -54,6 +53,12 @@ public class KeywordCollection implements ICardTraitChanges, Iterable<KeywordInt
+     }
+     public boolean insert(KeywordInterface inst) {
+         Keyword keyword = inst.getKeyword();
++        // The first grant of each keyword cannot be redundant. Insert it
++        // without first creating a Guava live collection for a missing key.
++        if (!map.containsKey(keyword)) {
++            map.put(keyword, inst);
++            return true;
++        }
+         Collection<KeywordInterface> list = map.get(keyword);
+         if (list.isEmpty() || !inst.redundant(list)) {
+             list.add(inst);
+@@ -161,7 +166,7 @@ public class KeywordCollection implements ICardTraitChanges, Iterable<KeywordInt
+     }
+
+     public KeywordCollectionView getView() {
+-        return new KeywordCollectionView(getValues().stream().map(KeywordInterface::getView).collect(Collectors.toList()));
++        return KeywordCollectionView.fromKeywords(getValues());
+     }
+
+     public void setHostCard(final Card host) {
+diff --git a/forge-game/src/main/java/forge/game/keyword/KeywordCollectionView.java b/forge-game/src/main/java/forge/game/keyword/KeywordCollectionView.java
+index f12963ba..6202ad36 100644
+--- a/forge-game/src/main/java/forge/game/keyword/KeywordCollectionView.java
++++ b/forge-game/src/main/java/forge/game/keyword/KeywordCollectionView.java
+@@ -21,6 +21,16 @@ public class KeywordCollectionView implements Iterable<KeywordView>, Serializabl
+         }
+     }
+
++    // Populate a fresh ordered multimap directly, including for LKI views.
++    static KeywordCollectionView fromKeywords(Collection<KeywordInterface> keywords) {
++        final KeywordCollectionView result = new KeywordCollectionView(List.of());
++        for (KeywordInterface keyword : keywords) {
++            final KeywordView view = keyword.getView();
++            result.map.put(view.keyword(), view);
++        }
++        return result;
++    }
++
+     public boolean contains(Keyword keyword) {
+         return map.containsKey(keyword);
+     }
+diff --git a/forge-game/src/main/java/forge/game/keyword/KeywordInstance.java b/forge-game/src/main/java/forge/game/keyword/KeywordInstance.java
+index 9f2b4867..71e59d1b 100644
+--- a/forge-game/src/main/java/forge/game/keyword/KeywordInstance.java
++++ b/forge-game/src/main/java/forge/game/keyword/KeywordInstance.java
+@@ -43,15 +43,21 @@ public abstract class KeywordInstance<T extends KeywordInstance<?>> implements K
+     public Keyword getKeyword() {
+         return keyword;
+     }
++    private static final Pattern NOUN_PLACEHOLDER = Pattern.compile("\\{(\\w+):(.+?)\\}");
++
+     @Override
+     public String getReminderText() {
+         String result = formatReminderText(keyword.reminderText);
+-        Matcher m = Pattern.compile("\\{(\\w+):(.+?)\\}").matcher(result);
++        // Most reminders contain no placeholders. Only the compiled pattern
++        // is shared across host cards, branches and threads.
++        if (result.indexOf('{') < 0) return result;
++        Matcher m = NOUN_PLACEHOLDER.matcher(result);
++        if (!m.find()) return result;
+
+         StringBuffer sb = new StringBuffer();
+-        while (m.find()) {
++        do {
+             m.appendReplacement(sb, Lang.nounWithNumeralExceptOne(m.group(1), m.group(2)));
+-        }
++        } while (m.find());
+         m.appendTail(sb);
+         return sb.toString();
+     }
+diff --git a/forge-game/src/main/java/forge/game/keyword/KeywordsChange.java b/forge-game/src/main/java/forge/game/keyword/KeywordsChange.java
+index bd966b6d..24bca084 100644
+--- a/forge-game/src/main/java/forge/game/keyword/KeywordsChange.java
++++ b/forge-game/src/main/java/forge/game/keyword/KeywordsChange.java
+@@ -156,16 +156,19 @@ public class KeywordsChange implements ICardTraitChanges, IKeywordsChange, Clone
+     }
+
+     public void applyKeywords(KeywordCollection list) {
++        // Skip empty inputs only for the standard target. Overrides may
++        // observe even empty operations. Check instance removals separately
++        // because isEmpty() does not account for them.
++        boolean standard = list.getClass() == KeywordCollection.class;
+         if (isRemoveAllKeywords()) {
+             list.clear();
+-        }
+-        else if (getRemoveKeywords() != null) {
++        } else if (!standard || !removeKeywords.isEmpty()) {
+             list.removeAll(getRemoveKeywords());
+         }
+-
+-        list.removeInstances(getRemovedKeywordInstances());
+-
+-        if (getKeywords() != null) {
++        if (!standard || !removeKeywordInterfaces.isEmpty()) {
++            list.removeInstances(getRemovedKeywordInstances());
++        }
++        if (!standard || !keywords.isEmpty()) {
+             list.insertAll(getKeywords());
+         }
+     }
+diff --git a/forge-game/src/main/java/forge/util/SimMark.java b/forge-game/src/main/java/forge/util/SimMark.java
+new file mode 100644
+index 00000000..a269aaa4
+--- /dev/null
++++ b/forge-game/src/main/java/forge/util/SimMark.java
+@@ -0,0 +1,19 @@
++package forge.util;
++
++/** Optional bridge hook. Positive depth means the current thread is evaluating
++ * a line whose game and view are restored on exit. Never infer this from the
++ * absence of a GUI: an ordinary headless bridge still publishes card views. */
++public final class SimMark {
++    private SimMark() {}
++
++    private static final ThreadLocal<Integer> DEPTH = new ThreadLocal<>();
++
++    public static void depth(int depth) {
++        if (depth > 0) DEPTH.set(depth);
++        else DEPTH.remove();
++    }
++
++    public static boolean active() {
++        return DEPTH.get() != null;
++    }
++}

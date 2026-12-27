@@ -1,0 +1,1364 @@
+diff --git a/forge-core/src/main/java/forge/card/CardType.java b/forge-core/src/main/java/forge/card/CardType.java
+index 139e066c..d1154820 100644
+--- a/forge-core/src/main/java/forge/card/CardType.java
++++ b/forge-core/src/main/java/forge/card/CardType.java
+@@ -397,10 +397,13 @@ public final class CardType implements Comparable<CardType>, CardTypeView {
+
+     @Override
+     public boolean hasSubtype(final String subtype) {
+-        if (hasCreatureType(subtype)) {
+-            return true;
++        // For a canonical name without the all-types flag, hasCreatureType
++        // can succeed only if the final contains() below would also succeed.
++        // Avoid the registry lookup and second set probe on every branch.
++        if (!allCreatureTypes && subtype != null && isMixedCase(subtype)) {
++            return subtypes.contains(subtype);
+         }
+-        return subtypes.contains(subtype);
++        return hasCreatureType(subtype) || subtypes.contains(subtype);
+     }
+
+     @Override
+@@ -418,17 +421,17 @@ public final class CardType implements Comparable<CardType>, CardTypeView {
+         }
+         return subtypes.contains(creatureType);
+     }
+-    private static String toMixedCase(final String s) {
+-        if (s.isEmpty()) {
+-            return s;
+-        }
++    private static boolean isMixedCase(final String s) {
++        if (s.isEmpty()) return true;
+         // With no hyphen to split on and a first character capitalize would leave alone, the
+         // loop below reassembles the argument unchanged - which is the case for every type name
+         // written the way a card script writes it. Skip the round trip through the StringBuilder.
+         final int first = s.codePointAt(0);
+-        if (s.indexOf('-') < 0 && Character.toTitleCase(first) == first) {
+-            return s;
+-        }
++        return s.indexOf('-') < 0 && Character.toTitleCase(first) == first;
++    }
++
++    private static String toMixedCase(final String s) {
++        if (isMixedCase(s)) return s;
+         final StringBuilder sb = new StringBuilder();
+         // to handle hyphenated Types
+         // TODO checkout WordUtils for this
+diff --git a/forge-game/src/main/java/forge/game/Game.java b/forge-game/src/main/java/forge/game/Game.java
+index 90e80e71..d4d6431c 100644
+--- a/forge-game/src/main/java/forge/game/Game.java
++++ b/forge-game/src/main/java/forge/game/Game.java
+@@ -314,6 +314,7 @@ public class Game {
+         if (c == null) {
+             return null;
+         }
++        if (changeZoneLKIInfo.isEmpty()) return c;
+         return Objects.requireNonNullElse(changeZoneLKIInfo.get(c.getId(), c.getGameTimestamp()), c);
+     }
+     public final void clearChangeZoneLKIInfo() {
+@@ -675,6 +676,28 @@ public class Game {
+         }
+     }
+
++    /** Merge static sources into a private snapshot already seeded with
++     * potential LKI objects. Preserve zone/player order and let the first
++     * object with each ID win, including cards in the initial snapshot. */
++    public final void addStaticAbilitySources(final CardCollection sources) {
++        if (getClass() != Game.class) {
++            sources.addAll(getCardsIn(ZoneType.STATIC_ABILITIES_SOURCE_ZONES));
++            return;
++        }
++        final PlayerCollection players = getPlayers();
++        final int count = players.size();
++        for (final ZoneType z : ALL_ZONE_TYPES) {
++            if (!ZoneType.STATIC_ABILITIES_SOURCE_ZONES.contains(z)) continue;
++            if (z == ZoneType.Stack) {
++                sources.addAll(getStackZone().getCards());
++            } else {
++                for (int i = 0; i < count; i++) {
++                    sources.addAll(players.get(i).getCardsIn(z));
++                }
++            }
++        }
++    }
++
+     public CardCollectionView getCardsIn(final Iterable<ZoneType> zones) {
+         if (zones == null) {
+             return CardCollection.EMPTY;
+@@ -696,7 +719,26 @@ public class Game {
+         }
+
+         final CardCollection cards = new CardCollection(0);
++        appendZones(cards, zones, players, playerCount);
++        return cards;
++    }
+
++    /** Append to a private candidate snapshot, preserving the priority
++     * of entering cards that are already in it. Use normal addAll for
++     * duplicate zones and for IDs shared with the initial snapshot. */
++    public final void addStaticCandidates(CardCollection cards, String affectedZone) {
++        if (getClass() != Game.class) {
++            cards.addAll(getCardsIn(ZoneType.listValueOf(affectedZone)));
++            return;
++        }
++        final List<ZoneType> zones = "Command".equals(affectedZone)
++                ? List.of(ZoneType.Command) : ZoneType.listValueOf(affectedZone);
++        final PlayerCollection players = getPlayers();
++        appendZones(cards, zones, players, players.size());
++    }
++
++    private void appendZones(CardCollection cards, Iterable<ZoneType> zones,
++            PlayerCollection players, int playerCount) {
+         for (final ZoneType z : zones) {
+             if (z == ZoneType.Stack) {
+                 final Collection<Card> stack = getStackZone().getCards();
+@@ -716,7 +758,6 @@ public class Game {
+                 }
+             }
+         }
+-        return cards;
+     }
+
+     public CardCollectionView getCardsInOwnedBy(final Iterable<ZoneType> zones, Player p) {
+diff --git a/forge-game/src/main/java/forge/game/GameAction.java b/forge-game/src/main/java/forge/game/GameAction.java
+index 4b94a75b..b455fd6c 100644
+--- a/forge-game/src/main/java/forge/game/GameAction.java
++++ b/forge-game/src/main/java/forge/game/GameAction.java
+@@ -111,11 +111,7 @@ public class GameAction {
+     private void collectCardStatics(final Card c, final CardCollectionView preList,
+             final FCollection<StaticAbility> staticAbilities, final CardCollection staticList) {
+         final Card co = preList.isEmpty() ? c : preList.get(c);
+-        for (StaticAbility stAb : co.getStaticAbilities()) {
+-            if (stAb.checkMode(StaticAbilityMode.Continuous) && stAb.zonesCheck()) {
+-                staticAbilities.add(stAb);
+-            }
+-        }
++        co.getCurrentState().collectContinuousAbilities(staticAbilities);
+         if (!co.getStaticCommandList().isEmpty()) {
+             staticList.add(co);
+         }
+@@ -1258,9 +1254,7 @@ public class GameAction {
+                 // dependent on or independent of one or more other effects that have not yet been applied.
+             }
+             staticAbilities.addAll(toAdd);
+-            for (Player p : game.getPlayers()) {
+-                p.afterStaticAbilityLayer(layer);
+-            }
++            Player.afterStaticAbilityLayer(game, layer);
+         }
+
+         for (final CardCollectionView affected : affectedPerAbility.values()) {
+@@ -1377,10 +1371,13 @@ public class GameAction {
+             return first;
+         }
+
+-        DefaultDirectedGraph<StaticAbility, DefaultEdge> dependencyGraph = new DefaultDirectedGraph<>(DefaultEdge.class);
++        // The first effect can be returned immediately if it has no dependencies.
++        // Postpone graph construction until its first edge. At that point only
++        // the first vertex has been visited, so insertion order is unchanged.
++        DefaultDirectedGraph<StaticAbility, DefaultEdge> dependencyGraph = null;
+
+         for (StaticAbility stAb : staticsForLayer) {
+-            dependencyGraph.addVertex(stAb);
++            if (dependencyGraph != null) dependencyGraph.addVertex(stAb);
+
+             if (isResolved.test(stAb)) {
+                 continue;
+@@ -1429,6 +1426,10 @@ public class GameAction {
+                 }
+
+                 if (dependency) {
++                    if (dependencyGraph == null) {
++                        dependencyGraph = new DefaultDirectedGraph<>(DefaultEdge.class);
++                        dependencyGraph.addVertex(stAb);
++                    }
+                     dependencyGraph.addVertex(otherStAb);
+                     dependencyGraph.addEdge(stAb, otherStAb);
+                     if (dependencies != null) {
+@@ -1446,7 +1447,7 @@ public class GameAction {
+             // when lucky the effect with the earliest timestamp has no dependency
+             // then we can safely return it - otherwise we need to build the whole graph
+             // because it might still be part of a loop
+-            if (dependencyGraph.edgeSet().isEmpty() && stAb == first) {
++            if (dependencyGraph == null) {
+                 return stAb;
+             }
+         }
+@@ -2132,11 +2133,30 @@ public class GameAction {
+         return recheck;
+     }
+
++    private static boolean mayHaveLegendConflict(final CardCollection legends) {
++        // Ignoring a legend can only remove it from a conflict. Check names
++        // first, before scanning every static source for each individual card.
++        if (legends.size() < 2) return false;
++        if (legends.size() > 16) return true; // keep the grouped algorithm for large boards
++        for (int i = 0; i < legends.size(); i++) {
++            final Card card = legends.get(i);
++            if (card.hasNonLegendaryCreatureNames()) return true; // Spy Kit
++            final String name = card.getName();
++            if (name.isEmpty()) continue;
++            for (int j = 0; j < i; j++) {
++                if (name.equals(legends.get(j).getName())) return true;
++            }
++        }
++        return false;
++    }
++
+     private boolean handleLegendRule(Player p, CardCollection noRegCreats) {
++        final CardCollection legends = CardLists.getType(p.getCardsIn(ZoneType.Battlefield), "Legendary");
++        if (!mayHaveLegendConflict(legends)) return false;
+         final List<Card> a = Lists.newArrayList();
+
+         // check for ignore legend rule
+-        for (Card c : CardLists.getType(p.getCardsIn(ZoneType.Battlefield), "Legendary")) {
++        for (Card c : legends) {
+             if (!c.ignoreLegendRule()) {
+                 a.add(c);
+             }
+diff --git a/forge-game/src/main/java/forge/game/GameActionUtil.java b/forge-game/src/main/java/forge/game/GameActionUtil.java
+index ce4a5395..1652e206 100644
+--- a/forge-game/src/main/java/forge/game/GameActionUtil.java
++++ b/forge-game/src/main/java/forge/game/GameActionUtil.java
+@@ -438,7 +438,7 @@ public final class GameActionUtil {
+         }
+
+         final CardCollection costSources = new CardCollection(source);
+-        costSources.addAll(game.getCardsIn(ZoneType.STATIC_ABILITIES_SOURCE_ZONES));
++        game.addStaticAbilitySources(costSources);
+         for (final Card ca : costSources) {
+             for (final StaticAbility stAb : ca.getStaticAbilities()) {
+                 if (!stAb.checkConditions(StaticAbilityMode.OptionalCost)) {
+diff --git a/forge-game/src/main/java/forge/game/card/Card.java b/forge-game/src/main/java/forge/game/card/Card.java
+index 82065ce3..a156b03c 100644
+--- a/forge-game/src/main/java/forge/game/card/Card.java
++++ b/forge-game/src/main/java/forge/game/card/Card.java
+@@ -3461,6 +3461,12 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
+         return currentState.hasSpellAbility(id);
+     }
+
++    // No split halves, type overrides, counter replacements, or copied faces.
++    final boolean hasPlainAbilityState() {
++        return getClass() == Card.class && !hasCounters() && changedCardTypes.isEmpty() && clonedStates.isEmpty()
++                && !states.containsKey(CardStateName.LeftSplit) && !states.containsKey(CardStateName.RightSplit);
++    }
++
+     public boolean hasRemoveIntrinsic() {
+         if (changedCardTypes.isEmpty()) {
+             return false;
+@@ -5903,12 +5909,16 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
+         return false;
+     }
+
+-    private static final class ParsedRestriction {
++    static final class ParsedRestriction {
+         private static final int MAX_CACHE_SIZE = 8192;
+         private static final ConcurrentHashMap<String, ParsedRestriction> CACHE = new ConcurrentHashMap<>();
+
+         /** The card type part, without a leading '!'. */
+         final String type;
++        // Only classify fixed script tokens. Even ordinary type names must
++        // still go through the live subtype and core type registries.
++        enum Kind { SPELL, PERMANENT, EFFECT, EMBLEM, BOON, CARD, ANY, TYPE }
++        final Kind kind;
+         /** True if the restriction started with '!'. */
+         final boolean negated;
+         /** The exclusive restrictions split on '+', or null if the restriction has no '.' part. */
+@@ -5924,6 +5934,16 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
+                 negated = false;
+             }
+             type = t;
++            kind = switch (t) {
++                case "Spell" -> Kind.SPELL;
++                case "Permanent" -> Kind.PERMANENT;
++                case "Effect" -> Kind.EFFECT;
++                case "Emblem" -> Kind.EMBLEM;
++                case "Boon" -> Kind.BOON;
++                case "card", "Card" -> Kind.CARD;
++                case "Any" -> Kind.ANY;
++                default -> Kind.TYPE;
++            };
+             props = dot < 0 ? null : restriction.substring(dot + 1).split("\\+");
+         }
+
+@@ -5945,8 +5965,11 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
+     public final boolean isValid(final String restriction, final Player sourceController, final Card source, CardTraitBase spellAbility) {
+         // Inclusive restrictions are Card types.
+         // The parsed form is cached: this runs extremely often and splitting allocated several objects per call.
+-        final ParsedRestriction parsed = ParsedRestriction.get(restriction);
+-        final String type = parsed.type;
++        return matchesRestriction(ParsedRestriction.get(restriction), sourceController, source, spellAbility);
++    }
++
++    final boolean matchesRestriction(final ParsedRestriction parsed, final Player sourceController, final Card source,
++            final CardTraitBase spellAbility) {
+         final boolean testFailed = parsed.negated; // a bit counter logical))
+
+         // need to filter out prepared spells for other cards
+@@ -5954,42 +5977,16 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
+             return testFailed;
+         }
+
+-        if (type.equals("Spell")) {
+-            if (!isSpell()) {
+-                return testFailed;
+-            }
+-        } else if (type.equals("Permanent")) {
+-            if (!isPermanent()) {
+-                return testFailed;
+-            }
+-        } else if (type.equals("Effect")) {
+-            if (!isImmutable()) {
+-                return testFailed;
+-            }
+-        } else if (type.equals("Emblem")) {
+-            if (!isEmblem()) {
+-                return testFailed;
+-            }
+-        } else if (type.equals("Boon")) {
+-            if (!isBoon()) {
+-                return testFailed;
+-            }
+-        } else if (type.equals("card") || type.equals("Card")) {
+-            if (isImmutable()) {
+-                return testFailed;
+-            }
+-        } else if (type.equals("Any")) {
+-            if (!(isCreature() || isPlaneswalker() || isBattle())) {
+-                return false;
+-            }
+-            //todo further check for Effect API and other replacement Effect
+-            /*if (spellAbility == null)
+-                return false;
+-            ApiType apiType = ((SpellAbility) spellAbility).getApi();
+-            if (!(ApiType.DealDamage.equals(apiType) || ApiType.PreventDamage.equals(apiType)))
+-                return false;*/
+-        } else if (!getType().hasStringType(type)) {
+-            return testFailed; // Check for wrong type
++        switch (parsed.kind) {
++            case SPELL -> { if (!isSpell()) return testFailed; }
++            case PERMANENT -> { if (!isPermanent()) return testFailed; }
++            case EFFECT -> { if (!isImmutable()) return testFailed; }
++            case EMBLEM -> { if (!isEmblem()) return testFailed; }
++            case BOON -> { if (!isBoon()) return testFailed; }
++            case CARD -> { if (isImmutable()) return testFailed; }
++            // Any rejects non-targets even when negated.
++            case ANY -> { if (!(isCreature() || isPlaneswalker() || isBattle())) return false; }
++            case TYPE -> { if (!getType().hasStringType(parsed.type)) return testFailed; }
+         }
+
+         if (parsed.props != null) {
+diff --git a/forge-game/src/main/java/forge/game/card/CardLists.java b/forge-game/src/main/java/forge/game/card/CardLists.java
+index 30abe93f..8ac65f84 100644
+--- a/forge-game/src/main/java/forge/game/card/CardLists.java
++++ b/forge-game/src/main/java/forge/game/card/CardLists.java
+@@ -185,6 +185,33 @@ public class CardLists {
+         return CardLists.filter(cardList, CardPredicates.restriction(restrictions, sourceController, source, spellAbility));
+     }
+
++    /** Filter a private, already ordered snapshot of static effect candidates.
++     * Only the script is shared. Evaluate properties against the live game for
++     * every card, after overlay selection and duplicate removal. */
++    public static CardCollection filterStaticCandidates(CardCollectionView cards, String restriction,
++            Player controller, Card host, CardTraitBase ability, boolean useArrayOverload) {
++        final CardCollection result = new CardCollection(0);
++        if (restriction.indexOf(',') >= 0) {
++            final String[] alternatives = restriction.split(",");
++            for (Card c : cards) {
++                if (c != null && c.isValid(alternatives, controller, host, ability)) result.add(c);
++            }
++        } else {
++            final Card.ParsedRestriction parsed = Card.ParsedRestriction.get(restriction);
++            for (Card c : cards) {
++                if (c == null) continue;
++                // The entry/MayPlay path formerly called the array overload,
++                // which a custom card can override even for a single script.
++                if (useArrayOverload && c.getClass() != Card.class) {
++                    if (c.isValid(new String[]{restriction}, controller, host, ability)) result.add(c);
++                } else if (c.matchesRestriction(parsed, controller, host, ability)) {
++                    result.add(c);
++                }
++            }
++        }
++        return result;
++    }
++
+     public static CardCollection getValidCards(Iterable<Card> cardList, String restriction, Player sourceController, Card source, CardTraitBase sa) {
+         return CardLists.filter(cardList, CardPredicates.restriction(restriction.split(","), sourceController, source, sa));
+     }
+diff --git a/forge-game/src/main/java/forge/game/card/CardProperty.java b/forge-game/src/main/java/forge/game/card/CardProperty.java
+index bc28f0a5..bd99f04d 100644
+--- a/forge-game/src/main/java/forge/game/card/CardProperty.java
++++ b/forge-game/src/main/java/forge/game/card/CardProperty.java
+@@ -97,6 +97,14 @@ public class CardProperty {
+         if (FALL_THROUGH.contains(property)) {
+             return card.getCurrentState().hasProperty(property, sourceController, source, spellAbility);
+         }
++        // The full scripted property chain is above HotSpot's huge-method
++        // threshold. Keep common properties and previously seen fall-throughs
++        // in a small compilable method. Pass the same LKI and combat snapshot.
++        return scriptedProperty(card, property, sourceController, source, spellAbility, game, combat, lki, controller);
++    }
++
++    private static boolean scriptedProperty(Card card, String property, Player sourceController, Card source,
++            CardTraitBase spellAbility, final Game game, final Combat combat, final Card lki, final Player controller) {
+         if (property.equals("noName")) {
+             if (!card.hasNoName()) {
+                 return false;
+@@ -498,7 +506,15 @@ public class CardProperty {
+             if (enchantedPlayer == null || enchantedPlayer.isEnchantedBy(card.getName())) {
+                 return false;
+             }
+-        } else if (property.startsWith("EnchantedBy")) {
++        } else {
++            return checkAttachmentsAndTypes(card, property, sourceController, source, spellAbility, game, combat, lki, controller);
++        }
++        return true;
++    }
++
++    private static boolean checkAttachmentsAndTypes(Card card, String property, Player sourceController, Card source,
++            CardTraitBase spellAbility, final Game game, final Combat combat, final Card lki, final Player controller) {
++        if (property.startsWith("EnchantedBy")) {
+             if (property.equals("EnchantedBy")) {
+                 if (!card.isEnchantedBy(source) && !card.equals(source.getEntityAttachedTo())) {
+                     return false;
+@@ -1007,7 +1023,15 @@ public class CardProperty {
+             if (zone == null || !zone.isCardAddedThisTurn(card, origin)) {
+                 return false;
+             }
+-        } else if (property.startsWith("ThisTurnEntered")) {
++        } else {
++            return checkHistoryAndStatus(card, property, sourceController, source, spellAbility, game, combat, lki, controller);
++        }
++        return true;
++    }
++
++    private static boolean checkHistoryAndStatus(Card card, String property, Player sourceController, Card source,
++            CardTraitBase spellAbility, final Game game, final Combat combat, final Card lki, final Player controller) {
++        if (property.startsWith("ThisTurnEntered")) {
+             // only check if it entered the Zone this turn
+             if (!card.enteredThisTurn()) {
+                 return false;
+@@ -1401,7 +1425,15 @@ public class CardProperty {
+             if (cost == null || cost.countX() <= 0) {
+                 return false;
+             }
+-        } else if (property.startsWith("suspended")) {
++        } else {
++            return checkCostAndCombat(card, property, sourceController, source, spellAbility, game, combat, lki, controller);
++        }
++        return true;
++    }
++
++    private static boolean checkCostAndCombat(Card card, String property, Player sourceController, Card source,
++            CardTraitBase spellAbility, final Game game, final Combat combat, final Card lki, final Player controller) {
++        if (property.startsWith("suspended")) {
+             if (!card.hasSuspend()) {
+                 return false;
+             }
+diff --git a/forge-game/src/main/java/forge/game/card/CardState.java b/forge-game/src/main/java/forge/game/card/CardState.java
+index 535f2332..459fa4f6 100644
+--- a/forge-game/src/main/java/forge/game/card/CardState.java
++++ b/forge-game/src/main/java/forge/game/card/CardState.java
+@@ -37,6 +37,7 @@ import forge.game.keyword.KeywordInterface;
+ import forge.game.keyword.KeywordWithType;
+ import forge.game.player.Player;
+ import forge.game.replacement.ReplacementEffect;
++import forge.game.replacement.ReplacementType;
+ import forge.game.spellability.LandAbility;
+ import forge.game.spellability.SpellAbility;
+ import forge.game.spellability.SpellPermanent;
+@@ -163,7 +164,12 @@ public class CardState implements GameObject, IHasSVars, ITranslatable {
+         return Objects.requireNonNullElse(this.changedType, getType());
+     }
+
++    // Only valid while the effective type is this state's own type. A last-known
++    // copy can alias the source's changedType, so never memoize an external view.
++    private int ownReplacementTypeFlags = -1;
++
+     public void updateTypes() {
++        ownReplacementTypeFlags = -1;
+         this.changedType = getType().getTypeWithChanges(card.getChangedCardTypes());
+     }
+     public void updateTypesForView() {
+@@ -694,6 +700,19 @@ public class CardState implements GameObject, IHasSVars, ITranslatable {
+         return abilities.add(a);
+     }
+
++    /**
++     * Cheap negative test for repeated trigger scans. Recheck every input on
++     * each call, including after rollback. Layer four can only remove triggers.
++     * Leave split faces and custom trait handling to the full merge.
++     */
++    public final boolean hasNoTriggerSources() {
++        return triggers.isEmpty() && cachedKeywords.isEmpty()
++                && card.getClass() == Card.class && getClass() == CardState.class
++                && card.getChangedCardTraitsByText().isEmpty() && card.getChangedCardTraits().isEmpty()
++                && (getStateName() != CardStateName.Original
++                    || (!card.hasState(CardStateName.LeftSplit) && !card.hasState(CardStateName.RightSplit)));
++    }
++
+     public final FCollectionView<Trigger> getTriggers() {
+         FCollection<Trigger> result = new FCollection<>(triggers);
+         if (getStateName().equals(CardStateName.Original)) {
+@@ -731,6 +750,52 @@ public class CardState implements GameObject, IHasSVars, ITranslatable {
+      * (land type changes), and the keyword collection.
+      */
+     public final FCollectionView<StaticAbility> getStaticAbilities() {
++        return staticAbilitiesForRead().shareCopy();
++    }
++
++    /** Read the private cache without exporting or allocating a mutable copy per card. */
++    public final void collectContinuousAbilities(final FCollection<StaticAbility> out) {
++        final FCollection<StaticAbility> abilities = staticAbilitiesForRead();
++        for (int i = 0; i < abilities.size(); i++) {
++            final StaticAbility ability = abilities.get(i);
++            if (ability.checkMode(StaticAbilityMode.Continuous) && ability.zonesCheck()) {
++                out.add(ability);
++            }
++        }
++    }
++
++    /** Test only mode membership. Conditions can depend on the player. */
++    public final boolean hasStaticMode(final StaticAbilityMode mode) {
++        final FCollection<StaticAbility> abilities = staticAbilitiesForRead();
++        for (int i = 0; i < abilities.size(); i++) {
++            if (abilities.get(i).checkMode(mode)) return true;
++        }
++        return false;
++    }
++
++    /** Search one validated snapshot. A nested rules check may replace the
++     * cache but cannot modify this list. Evaluate conditions in source order. */
++    public final StaticAbility firstApplicableStatic(final StaticAbilityMode mode,
++            final Predicate<StaticAbility> applies) {
++        final FCollection<StaticAbility> abilities = staticAbilitiesForRead();
++        for (int i = 0; i < abilities.size(); i++) {
++            final StaticAbility ability = abilities.get(i);
++            if (ability.checkConditions(mode) && applies.test(ability)) return ability;
++        }
++        return null;
++    }
++
++    /** Collect matching modes without a per-card copy. Conditions and cost
++     * changes are still evaluated after collecting every source. */
++    public final void collectStaticMode(final StaticAbilityMode mode, final List<StaticAbility> out) {
++        final FCollection<StaticAbility> abilities = staticAbilitiesForRead();
++        for (int i = 0; i < abilities.size(); i++) {
++            final StaticAbility ability = abilities.get(i);
++            if (ability.checkMode(mode)) out.add(ability);
++        }
++    }
++
++    private FCollection<StaticAbility> staticAbilitiesForRead() {
+         final Object traits = FSnapshotTable.versionOf(card.getChangedCardTraits());
+         final Object traitsByText = FSnapshotTable.versionOf(card.getChangedCardTraitsByText());
+         if (traits == null || traitsByText == null) {
+@@ -756,14 +821,14 @@ public class CardState implements GameObject, IHasSVars, ITranslatable {
+                 && cache.keywords == keywords && cache.removeIntrinsic == removeIntrinsic
+                 && cache.ownVersion == ownVersion
+                 && cache.leftVersion == leftVersion && cache.rightVersion == rightVersion) {
+-            return cache.value.shareCopy();
++            return cache.value;
+         }
+
+         // the stamps above were taken before building, so a change during the build is caught on the next read
+         final FCollection<StaticAbility> result = buildStaticAbilities();
+         staticCache = new StaticAbilitiesCache(result, traits, traitsByText, keywords, removeIntrinsic,
+                 ownVersion, leftVersion, rightVersion);
+-        return result.shareCopy();
++        return result;
+     }
+
+     /**
+@@ -828,6 +893,29 @@ public class CardState implements GameObject, IHasSVars, ITranslatable {
+      * hidden inputs (type flags, counters, ...) are evaluated on every read as a small bitmask and compared.
+      */
+     public FCollectionView<ReplacementEffect> getReplacementEffects(boolean rulesHost) {
++        return replacementEffectsFor(rulesHost, null);
++    }
++
++    /** Null proves no candidate for this event. Otherwise return the original ordered
++     * effects for the caller to check. Never expose the cache's mutable storage. */
++    public FCollectionView<ReplacementEffect> replacementCandidates(ReplacementType event) {
++        // Reuse an indexed negative result after a sibling restores this state.
++        // Prove the common unsplit case without rebuilding flags or looking up
++        // both halves. Every guard corresponds to a key in replacementEffectsFor.
++        final ReplacementEffectsCache cache = replacementCacheRules;
++        if (cache != null && event != null && (cache.events & (1L << event.ordinal())) == 0
++                && cache.flags == ownReplacementTypeFlags && (changedType == null || changedType == type)
++                && cache.keywords == cachedKeywords && cache.ownVersion == replacementEffectsStamp()
++                && cache.leftVersion == -1 && cache.rightVersion == -1
++                && card.hasPlainAbilityState()
++                && cache.traits == FSnapshotTable.versionOf(card.getChangedCardTraits())
++                && cache.traitsByText == FSnapshotTable.versionOf(card.getChangedCardTraitsByText())) {
++            return null;
++        }
++        return replacementEffectsFor(true, event);
++    }
++
++    private FCollectionView<ReplacementEffect> replacementEffectsFor(boolean rulesHost, ReplacementType event) {
+         final Object traits = FSnapshotTable.versionOf(card.getChangedCardTraits());
+         final Object traitsByText = FSnapshotTable.versionOf(card.getChangedCardTraitsByText());
+         if (traits == null || traitsByText == null) {
+@@ -853,7 +941,7 @@ public class CardState implements GameObject, IHasSVars, ITranslatable {
+                 && cache.keywords == keywords && cache.flags == flags
+                 && cache.ownVersion == ownVersion
+                 && cache.leftVersion == leftVersion && cache.rightVersion == rightVersion) {
+-            return cache.value.shareCopy();
++            return cache.candidates(event);
+         }
+
+         // the stamps above were taken before building, so a change during the build is caught on the next read
+@@ -865,7 +953,7 @@ public class CardState implements GameObject, IHasSVars, ITranslatable {
+         } else {
+             replacementCacheNoRules = fresh;
+         }
+-        return result.shareCopy();
++        return fresh.candidates(event);
+     }
+
+     /** Same as staticAbilitiesStamp(), for the replacement effect list. */
+@@ -876,17 +964,25 @@ public class CardState implements GameObject, IHasSVars, ITranslatable {
+     /** Everything besides the tables, lists and keywords that decides what buildReplacementEffects returns. */
+     private int replacementFlags(final boolean rulesHost) {
+         int flags = card.hasRemoveIntrinsic() ? 1 : 0; // LandTraitChanges
+-        final CardTypeView typeWithChanges = getTypeWithChanges(); // LandTraitChanges
+-        if (typeWithChanges.isPlaneswalker()) flags |= 2;
+-        if (typeWithChanges.isBattle()) flags |= 4;
+-        if (typeWithChanges.isSaga()) flags |= 8;
++        final CardTypeView effective = getTypeWithChanges();
++        int typeFlags = ownReplacementTypeFlags;
++        if (typeFlags < 0 || effective != type) {
++            typeFlags = 0;
++            if (effective.isPlaneswalker()) typeFlags |= 2;
++            if (effective.isBattle()) typeFlags |= 4;
++            if (effective.isSaga()) typeFlags |= 8;
++            if (type.hasSubtype("Adventure")) typeFlags |= 16;
++            if (type.hasSubtype("Omen")) typeFlags |= 32;
++            if (effective == type) ownReplacementTypeFlags = typeFlags;
++        }
++        flags |= rulesHost ? typeFlags : typeFlags & 14;
+         if (rulesHost) {
+-            if (type.hasSubtype("Adventure")) flags |= 16;
+-            if (type.hasSubtype("Omen")) flags |= 32;
+             // Card.updateReplacementEffects
+-            if (card.getCounters(CounterEnumType.SHIELD) > 0) flags |= 64;
+-            if (card.getCounters(CounterEnumType.STUN) > 0) flags |= 128;
+-            if (card.getCounters(CounterEnumType.FINALITY) > 0) flags |= 256;
++            if (card.hasCounters()) { // no counter at all: skip the three lookups
++                if (card.getCounters(CounterEnumType.SHIELD) > 0) flags |= 64;
++                if (card.getCounters(CounterEnumType.STUN) > 0) flags |= 128;
++                if (card.getCounters(CounterEnumType.FINALITY) > 0) flags |= 256;
++            }
+         }
+         return flags;
+     }
+@@ -933,6 +1029,12 @@ public class CardState implements GameObject, IHasSVars, ITranslatable {
+     /** Immutable holder so the cached list and the stamps it was built from are published together. */
+     private static final class ReplacementEffectsCache {
+         final FCollection<ReplacementEffect> value;
++        final long events;
++
++        FCollectionView<ReplacementEffect> candidates(ReplacementType event) {
++            if (event != null && (events & (1L << event.ordinal())) == 0) return null;
++            return value.shareCopy();
++        }
+         final Object traits;
+         final Object traitsByText;
+         final KeywordCollection keywords;
+@@ -948,6 +1050,11 @@ public class CardState implements GameObject, IHasSVars, ITranslatable {
+             this.traitsByText = traitsByText;
+             this.keywords = keywords;
+             this.flags = flags;
++            long mask = 0;
++            for (int i = 0; i < value.size(); i++) {
++                mask |= ReplacementType.candidateEvents(value.get(i));
++            }
++            this.events = mask;
+             this.ownVersion = ownVersion;
+             this.leftVersion = leftVersion;
+             this.rightVersion = rightVersion;
+@@ -1123,6 +1230,7 @@ public class CardState implements GameObject, IHasSVars, ITranslatable {
+         }
+         staticAbilitiesVersion++;
+         if (lki) {
++            ownReplacementTypeFlags = -1;
+             this.changedType = source.changedType;
+             if (source.landAbility != null) {
+                 landAbility = source.landAbility.copy(card, true);
+diff --git a/forge-game/src/main/java/forge/game/card/CardStateProperty.java b/forge-game/src/main/java/forge/game/card/CardStateProperty.java
+index 744fffd4..7d3ec714 100644
+--- a/forge-game/src/main/java/forge/game/card/CardStateProperty.java
++++ b/forge-game/src/main/java/forge/game/card/CardStateProperty.java
+@@ -16,7 +16,16 @@ import org.apache.commons.lang3.StringUtils;
+ import java.util.Arrays;
+
+ public class CardStateProperty {
++    // Cache only the dispatch decision for names which fall through the
++    // script tests. The type itself is evaluated on the live state each time.
++    private static final java.util.Set<String> TYPE_NAMES =
++            java.util.concurrent.ConcurrentHashMap.newKeySet();
++
+     public static boolean hasProperty(CardState cardState, Player sourceController, Card source, String property, CardTraitBase spellAbility) {
++        if (TYPE_NAMES.contains(property) && cardState.getClass() == CardState.class
++                && cardState.getCard() != null && cardState.getCard().getClass() == Card.class) {
++            return cardState.getTypeWithChanges().hasStringType(property);
++        }
+         boolean withSource = property.endsWith("Source");
+         final ColorSet colors;
+         if (withSource && StaticAbilityColorlessDamageSource.colorlessDamageSource(cardState)) {
+@@ -150,8 +159,11 @@ public class CardStateProperty {
+             int x = AbilityUtils.calculateAmount(source, rhs, spellAbility);
+
+             return Expressions.compare(y, property, x);
++        } else {
++            // Only this terminal branch treats the whole string as a type.
++            // A Source query can run static abilities before reaching it.
++            if (!withSource && TYPE_NAMES.size() < 8192) TYPE_NAMES.add(property);
++            return type.hasStringType(property);
+         }
+-
+-        return type.hasStringType(property);
+     }
+ }
+\ No newline at end of file
+diff --git a/forge-game/src/main/java/forge/game/card/CardView.java b/forge-game/src/main/java/forge/game/card/CardView.java
+index 1b3f1376..f26c80b4 100644
+--- a/forge-game/src/main/java/forge/game/card/CardView.java
++++ b/forge-game/src/main/java/forge/game/card/CardView.java
+@@ -1606,7 +1606,7 @@ public class CardView extends GameEntityView {
+             // trigger list at most once, without retaining it across updates.
+             boolean annihilator = c.hasKeyword(Keyword.ANNIHILATOR, state);
+             boolean ward = c.hasKeyword(Keyword.WARD, state);
+-            if (!annihilator || !ward) {
++            if ((!annihilator || !ward) && !state.hasNoTriggerSources()) {
+                 final var triggers = state.getTriggers();
+                 if (!annihilator) annihilator = triggers.anyMatch(t -> t.isKeyword(Keyword.ANNIHILATOR));
+                 if (!ward) ward = triggers.anyMatch(t -> t.isKeyword(Keyword.WARD));
+diff --git a/forge-game/src/main/java/forge/game/cost/CostAdjustment.java b/forge-game/src/main/java/forge/game/cost/CostAdjustment.java
+index 2954e4d0..7d7b97a4 100644
+--- a/forge-game/src/main/java/forge/game/cost/CostAdjustment.java
++++ b/forge-game/src/main/java/forge/game/cost/CostAdjustment.java
+@@ -72,11 +72,7 @@ public class CostAdjustment {
+
+         // Sort abilities to apply them in proper order
+         for (Card c : cardsOnBattlefield) {
+-            for (final StaticAbility stAb : c.getStaticAbilities()) {
+-                if (stAb.checkMode(StaticAbilityMode.RaiseCost)) {
+-                    raiseAbilities.add(stAb);
+-                }
+-            }
++            c.getCurrentState().collectStaticMode(StaticAbilityMode.RaiseCost, raiseAbilities);
+         }
+
+         if (sa.hasParam("RaiseCost")) {
+diff --git a/forge-game/src/main/java/forge/game/player/Player.java b/forge-game/src/main/java/forge/game/player/Player.java
+index 2c01710f..6cd8787d 100644
+--- a/forge-game/src/main/java/forge/game/player/Player.java
++++ b/forge-game/src/main/java/forge/game/player/Player.java
+@@ -1434,20 +1434,20 @@ public class Player extends GameEntity implements Comparable<Player> {
+     public CardCollectionView getCardsActivatableInExternalZones(boolean includeCommandZone) {
+         final CardCollection cl = new CardCollection();
+
+-        cl.addAll(getZone(ZoneType.Graveyard).getCardsPlayerCanActivate(this));
+-        cl.addAll(getZone(ZoneType.Exile).getCardsPlayerCanActivate(this));
+-        cl.addAll(getZone(ZoneType.Library).getCardsPlayerCanActivate(this));
++        getZone(ZoneType.Graveyard).addCardsPlayerCanActivate(this, cl);
++        getZone(ZoneType.Exile).addCardsPlayerCanActivate(this, cl);
++        getZone(ZoneType.Library).addCardsPlayerCanActivate(this, cl);
+         if (includeCommandZone) {
+-            cl.addAll(getZone(ZoneType.Command).getCardsPlayerCanActivate(this));
+-            cl.addAll(getZone(ZoneType.Sideboard).getCardsPlayerCanActivate(this));
++            getZone(ZoneType.Command).addCardsPlayerCanActivate(this, cl);
++            getZone(ZoneType.Sideboard).addCardsPlayerCanActivate(this, cl);
+         }
+
+         //External activatables from all opponents
+         for (final Player other : getAllOtherPlayers()) {
+-            cl.addAll(other.getZone(ZoneType.Exile).getCardsPlayerCanActivate(this));
+-            cl.addAll(other.getZone(ZoneType.Graveyard).getCardsPlayerCanActivate(this));
+-            cl.addAll(other.getZone(ZoneType.Library).getCardsPlayerCanActivate(this));
+-            cl.addAll(other.getZone(ZoneType.Hand).getCardsPlayerCanActivate(this));
++            other.getZone(ZoneType.Exile).addCardsPlayerCanActivate(this, cl);
++            other.getZone(ZoneType.Graveyard).addCardsPlayerCanActivate(this, cl);
++            other.getZone(ZoneType.Library).addCardsPlayerCanActivate(this, cl);
++            other.getZone(ZoneType.Hand).addCardsPlayerCanActivate(this, cl);
+         }
+         cl.addAll(getGame().getCardsPlayerCanActivateInStack());
+         return cl;
+@@ -2237,29 +2237,20 @@ public class Player extends GameEntity implements Comparable<Player> {
+
+     @Override
+     public final boolean isValid(final String restriction, final Player sourceController, final Card source, CardTraitBase spellAbility) {
+-        final String[] incR = restriction.split("\\.", 2);
+-
+-        if (incR[0].equals("Opponent")) {
+-            if (equals(sourceController) || !isOpponentOf(sourceController)) {
+-                return false;
+-            }
+-        } else if (incR[0].equals("You")) {
+-            if (!equals(sourceController)) {
+-                return false;
+-            }
+-        } else if (incR[0].equals("Any")) {
+-            //todo further check for Effect API and other replacement Effect
+-            /*if (spellAbility == null)
+-                return false;
+-            ApiType apiType = ((SpellAbility) spellAbility).getApi();
+-            if (!(ApiType.DealDamage.equals(apiType) || ApiType.PreventDamage.equals(apiType)))
+-                return false;*/
+-        } else if (!incR[0].equals("Player")) {
++        // Continuous abilities query every seat, usually with a card-only
++        // restriction. Match the complete first token before splitting properties.
++        if (restriction.equals("Opponent") || restriction.startsWith("Opponent.")) {
++            if (equals(sourceController) || !isOpponentOf(sourceController)) return false;
++        } else if (restriction.equals("You") || restriction.startsWith("You.")) {
++            if (!equals(sourceController)) return false;
++        } else if (!restriction.equals("Any") && !restriction.startsWith("Any.")
++                && !restriction.equals("Player") && !restriction.startsWith("Player.")) {
+             return false;
+         }
+
+-        if (incR.length > 1) {
+-            final String excR = incR[1];
++        final int dot = restriction.indexOf('.');
++        if (dot >= 0) {
++            final String excR = restriction.substring(dot + 1);
+             final String[] exR = excR.split("\\+"); // Exclusive Restrictions are ...
+             for (String s : exR) {
+                 if (!hasProperty(s, sourceController, source, spellAbility)) {
+@@ -4201,6 +4192,36 @@ public class Player extends GameEntity implements Comparable<Player> {
+         return devotionMod;
+     }
+
++    // The TEXT hook below updates only devotion. In the absence of that
++    // mode the same empty scan would run for each seat, in every branch.
++    public static void afterStaticAbilityLayer(Game game, StaticAbilityLayer layer) {
++        final PlayerCollection players = game.getPlayers();
++        if (players.isEmpty()) return;
++        boolean standard = true;
++        for (Player p : players) {
++            if (p.getClass() != Player.class) {
++                standard = false;
++                break;
++            }
++        }
++        if (standard) {
++            if (layer != StaticAbilityLayer.TEXT) return;
++            boolean found = false;
++            for (Card c : game.getCardsIn(ZoneType.STATIC_ABILITIES_SOURCE_ZONES)) {
++                if (c.getCurrentState().hasStaticMode(StaticAbilityMode.Devotion)) {
++                    found = true;
++                    break;
++                }
++            }
++            if (!found) {
++                for (Player p : players) p.devotionMod = 0;
++                return;
++            }
++        }
++        // Preserve the player order, conditions and any custom hooks.
++        for (Player p : players) p.afterStaticAbilityLayer(layer);
++    }
++
+     public void afterStaticAbilityLayer(StaticAbilityLayer layer) {
+         if (layer != StaticAbilityLayer.TEXT) {
+             return;
+diff --git a/forge-game/src/main/java/forge/game/replacement/ReplacementHandler.java b/forge-game/src/main/java/forge/game/replacement/ReplacementHandler.java
+index 6a4a4ef3..917c456b 100644
+--- a/forge-game/src/main/java/forge/game/replacement/ReplacementHandler.java
++++ b/forge-game/src/main/java/forge/game/replacement/ReplacementHandler.java
+@@ -69,6 +69,11 @@ public class ReplacementHandler {
+     }
+
+     public List<ReplacementEffect> getReplacementList(final ReplacementType event, final Map<AbilityKey, Object> runParams, final ReplacementLayer layer) {
++        return getReplacementList(event, runParams, layer, null);
++    }
++
++    private List<ReplacementEffect> getReplacementList(final ReplacementType event,
++            final Map<AbilityKey, Object> runParams, final ReplacementLayer layer, final int[] layers) {
+         // only the ETB (Moved to battlefield) path needs a prelist; avoid allocating one for every check
+         final boolean etbCheck = ReplacementType.Moved.equals(event) && ZoneType.Battlefield.equals(runParams.get(AbilityKey.Destination));
+         final CardCollection preList = etbCheck ? new CardCollection() : null;
+@@ -120,8 +125,10 @@ public class ReplacementHandler {
+             // most cards have no replacement effects: skip them before the zone lookup and iterator creation.
+             // The collection is fetched once and reused below (it can be rebuilt on every call).
+             final Card firstCard = c;
+-            final FCollectionView<ReplacementEffect> firstEffects = c.getReplacementEffects();
+-            if (noLKIstate && firstEffects.isEmpty()) {
++            // Warm the live cache even on simultaneous moves, but avoid copying
++            // unrelated effects. A live miss cannot rule out a last-known hit.
++            final FCollectionView<ReplacementEffect> firstEffects = c.getCurrentState().replacementCandidates(event);
++            if (noLKIstate && (firstEffects == null || firstEffects.isEmpty())) {
+                 return true;
+             }
+
+@@ -154,7 +161,21 @@ public class ReplacementHandler {
+             }
+
+             // the collection is a cached FCollection (a List): index it to avoid allocating an Iterator per card
+-            final FCollectionView<ReplacementEffect> effects = c == firstCard ? firstEffects : c.getReplacementEffects();
++            final FCollectionView<ReplacementEffect> effects = c == firstCard ? firstEffects
++                    : c.getCurrentState().replacementCandidates(event);
++            if (effects == null || effects.isEmpty()) return true;
++            if (layers != null && layers[0] != -1) {
++                // We can skip empty layers only until a predicate or controller may
++                // run. Even a declined replacement can change the next layer.
++                for (ReplacementEffect re : effects) {
++                    if ((ReplacementType.candidateEvents(re) & (1L << event.ordinal())) == 0) continue;
++                    if (re.getLayer() == null || re.getLayer() == layer) {
++                        layers[0] = -1;
++                        break;
++                    }
++                    layers[0] |= 1 << re.getLayer().ordinal();
++                }
++            }
+             if (effects instanceof List<?>) {
+                 @SuppressWarnings("unchecked")
+                 final List<ReplacementEffect> list = (List<ReplacementEffect>) effects;
+@@ -242,9 +263,14 @@ public class ReplacementHandler {
+             decider = ((Card) affected).getController();
+         }
+
+-        // try out all layer
++        // Index only this event's empty layers. Entry checks rebuild continuous
++        // effects and the hypothetical object per layer, so always run all of them.
++        final int[] layers = event == ReplacementType.Moved && runParams.get(AbilityKey.Destination) == ZoneType.Battlefield
++                ? null : new int[1];
+         for (ReplacementLayer layer : ReplacementLayer.values()) {
+-            ReplacementResult res = run(event, runParams, layer, decider);
++            if (layers != null && layer != ReplacementLayer.CantHappen && (layers[0] & (1 << layer.ordinal())) == 0) continue;
++            final List<ReplacementEffect> candidates = getReplacementList(event, runParams, layer, layers);
++            ReplacementResult res = run(event, runParams, layer, decider, candidates);
+             if (res != ReplacementResult.NotReplaced) {
+                 return res;
+             }
+@@ -253,9 +279,8 @@ public class ReplacementHandler {
+         return ReplacementResult.NotReplaced;
+     }
+
+-    private ReplacementResult run(final ReplacementType event, final Map<AbilityKey, Object> runParams, final ReplacementLayer layer, final Player decider) {
+-        final List<ReplacementEffect> possibleReplacers = getReplacementList(event, runParams, layer);
+-
++    private ReplacementResult run(final ReplacementType event, final Map<AbilityKey, Object> runParams,
++            final ReplacementLayer layer, final Player decider, final List<ReplacementEffect> possibleReplacers) {
+         if (possibleReplacers.isEmpty()) {
+             return ReplacementResult.NotReplaced;
+         }
+diff --git a/forge-game/src/main/java/forge/game/replacement/ReplacementType.java b/forge-game/src/main/java/forge/game/replacement/ReplacementType.java
+index 6ecbae6d..5a081369 100644
+--- a/forge-game/src/main/java/forge/game/replacement/ReplacementType.java
++++ b/forge-game/src/main/java/forge/game/replacement/ReplacementType.java
+@@ -57,6 +57,15 @@ public enum ReplacementType {
+         clasz = cls;
+     }
+
++    /** Conservative negative filter only. Keep custom effects and unknown modes
++     * on the generic path. A bit collision can only trigger an extra check. */
++    public static long candidateEvents(ReplacementEffect effect) {
++        final ReplacementType mode = effect.getMode();
++        if (mode == null || mode.clasz != effect.getClass()) return ~0L;
++        // ReplaceAddCounter.modeCheck also handles Moved with a CounterMap.
++        return (1L << mode.ordinal()) | (mode == AddCounter ? 1L << Moved.ordinal() : 0L);
++    }
++
+     public static ReplacementType smartValueOf(String value) {
+         final String valToCompate = value.trim();
+         for (final ReplacementType v : ReplacementType.values()) {
+diff --git a/forge-game/src/main/java/forge/game/staticability/StaticAbilityAlternativeCost.java b/forge-game/src/main/java/forge/game/staticability/StaticAbilityAlternativeCost.java
+index add35b78..a4cefa99 100644
+--- a/forge-game/src/main/java/forge/game/staticability/StaticAbilityAlternativeCost.java
++++ b/forge-game/src/main/java/forge/game/staticability/StaticAbilityAlternativeCost.java
+@@ -20,7 +20,7 @@ public class StaticAbilityAlternativeCost {
+         List<SpellAbility> result = Lists.newArrayList();
+         // add source first in case it's LKI (alternate host)
+         CardCollection list = new CardCollection(source);
+-        list.addAll(source.getGame().getCardsIn(ZoneType.STATIC_ABILITIES_SOURCE_ZONES));
++        source.getGame().addStaticAbilitySources(list);
+         for (final Card ca : list) {
+             for (final StaticAbility stAb : ca.getStaticAbilities()) {
+                 if (!stAb.checkMode(StaticAbilityMode.AlternativeCost)) {
+diff --git a/forge-game/src/main/java/forge/game/staticability/StaticAbilityAssignNoCombatDamage.java b/forge-game/src/main/java/forge/game/staticability/StaticAbilityAssignNoCombatDamage.java
+index 979cf53c..477e2476 100644
+--- a/forge-game/src/main/java/forge/game/staticability/StaticAbilityAssignNoCombatDamage.java
++++ b/forge-game/src/main/java/forge/game/staticability/StaticAbilityAssignNoCombatDamage.java
+@@ -10,13 +10,9 @@ public class StaticAbilityAssignNoCombatDamage {
+         CardCollection list = new CardCollection(card.getGame().getCardsIn(ZoneType.STATIC_ABILITIES_SOURCE_ZONES));
+         list.add(card);
+         for (final Card ca : list) {
+-            for (final StaticAbility stAb : ca.getStaticAbilities()) {
+-                if (!stAb.checkConditions(StaticAbilityMode.AssignNoCombatDamage)) {
+-                    continue;
+-                }
+-                if (applyAssignNoCombatDamage(stAb, card)) {
+-                    return true;
+-                }
++            if (ca.getCurrentState().firstApplicableStatic(StaticAbilityMode.AssignNoCombatDamage,
++                    stAb -> applyAssignNoCombatDamage(stAb, card)) != null) {
++                return true;
+             }
+         }
+         return false;
+diff --git a/forge-game/src/main/java/forge/game/staticability/StaticAbilityCantAttach.java b/forge-game/src/main/java/forge/game/staticability/StaticAbilityCantAttach.java
+index ff0622fa..3cabf24c 100644
+--- a/forge-game/src/main/java/forge/game/staticability/StaticAbilityCantAttach.java
++++ b/forge-game/src/main/java/forge/game/staticability/StaticAbilityCantAttach.java
+@@ -8,15 +8,9 @@ public class StaticAbilityCantAttach {
+
+     public static StaticAbility cantAttach(final GameEntity target, final Card card, boolean checkSBA) {
+         for (final Card ca : target.getGame().getCardsIn(ZoneType.STATIC_ABILITIES_SOURCE_ZONES)) {
+-            for (final StaticAbility stAb : ca.getStaticAbilities()) {
+-                if (!stAb.checkConditions(StaticAbilityMode.CantAttach)) {
+-                    continue;
+-                }
+-
+-                if (applyCantAttachAbility(stAb, card, target, checkSBA)) {
+-                    return stAb;
+-                }
+-            }
++            final StaticAbility match = ca.getCurrentState().firstApplicableStatic(StaticAbilityMode.CantAttach,
++                    stAb -> applyCantAttachAbility(stAb, card, target, checkSBA));
++            if (match != null) return match;
+         }
+         return null;
+     }
+diff --git a/forge-game/src/main/java/forge/game/staticability/StaticAbilityCantAttackBlock.java b/forge-game/src/main/java/forge/game/staticability/StaticAbilityCantAttackBlock.java
+index f0554b1e..ccb127ad 100644
+--- a/forge-game/src/main/java/forge/game/staticability/StaticAbilityCantAttackBlock.java
++++ b/forge-game/src/main/java/forge/game/staticability/StaticAbilityCantAttackBlock.java
+@@ -47,14 +47,9 @@ public class StaticAbilityCantAttackBlock {
+         }
+
+         for (final Card ca : attacker.getGame().getCardsIn(ZoneType.STATIC_ABILITIES_SOURCE_ZONES)) {
+-            for (final StaticAbility stAb : ca.getStaticAbilities()) {
+-                if (!stAb.checkConditions(StaticAbilityMode.CantAttack)) {
+-                    continue;
+-                }
+-
+-                if (applyCantAttackAbility(stAb, attacker, defender)) {
+-                    return true;
+-                }
++            if (ca.getCurrentState().firstApplicableStatic(StaticAbilityMode.CantAttack,
++                    stAb -> applyCantAttackAbility(stAb, attacker, defender)) != null) {
++                return true;
+             }
+         }
+         return false;
+@@ -157,15 +152,11 @@ public class StaticAbilityCantAttackBlock {
+         }
+
+         CardCollection list = new CardCollection(blocker);
+-        list.addAll(blocker.getGame().getCardsIn(ZoneType.STATIC_ABILITIES_SOURCE_ZONES));
++        blocker.getGame().addStaticAbilitySources(list);
+         for (final Card ca : list) {
+-            for (final StaticAbility stAb : ca.getStaticAbilities()) {
+-                if (!stAb.checkConditions(StaticAbilityMode.CantBlock)) {
+-                    continue;
+-                }
+-                if (applyCantBlockAbility(stAb, blocker)) {
+-                    return true;
+-                }
++            if (ca.getCurrentState().firstApplicableStatic(StaticAbilityMode.CantBlock,
++                    stAb -> applyCantBlockAbility(stAb, blocker)) != null) {
++                return true;
+             }
+         }
+         return false;
+@@ -210,15 +201,11 @@ public class StaticAbilityCantAttackBlock {
+         if (blocker != null) {
+             list.add(blocker);
+         }
+-        list.addAll(attacker.getGame().getCardsIn(ZoneType.STATIC_ABILITIES_SOURCE_ZONES));
++        attacker.getGame().addStaticAbilitySources(list);
+         for (final Card ca : list) {
+-            for (final StaticAbility stAb : ca.getStaticAbilities()) {
+-                if (!stAb.checkConditions(StaticAbilityMode.CantBlockBy)) {
+-                    continue;
+-                }
+-                if (applyCantBlockByAbility(stAb, attacker, blocker)) {
+-                    return true;
+-                }
++            if (ca.getCurrentState().firstApplicableStatic(StaticAbilityMode.CantBlockBy,
++                    stAb -> applyCantBlockByAbility(stAb, attacker, blocker)) != null) {
++                return true;
+             }
+         }
+         return false;
+diff --git a/forge-game/src/main/java/forge/game/staticability/StaticAbilityCombatDamageNegatePower.java b/forge-game/src/main/java/forge/game/staticability/StaticAbilityCombatDamageNegatePower.java
+index a76d8ae7..97a86255 100644
+--- a/forge-game/src/main/java/forge/game/staticability/StaticAbilityCombatDamageNegatePower.java
++++ b/forge-game/src/main/java/forge/game/staticability/StaticAbilityCombatDamageNegatePower.java
+@@ -8,14 +8,9 @@ public class StaticAbilityCombatDamageNegatePower {
+     public static boolean combatDamageNegatePower(final Card card)  {
+         final Game game = card.getGame();
+         for (final Card ca : game.getCardsIn(ZoneType.STATIC_ABILITIES_SOURCE_ZONES)) {
+-            for (final StaticAbility stAb : ca.getStaticAbilities()) {
+-                if (!stAb.checkConditions(StaticAbilityMode.CombatDamageNegatePower)) {
+-                    continue;
+-                }
+-
+-                if (applyCombatDamageNegatePowerAbility(stAb, card)) {
+-                    return true;
+-                }
++            if (ca.getCurrentState().firstApplicableStatic(StaticAbilityMode.CombatDamageNegatePower,
++                    stAb -> applyCombatDamageNegatePowerAbility(stAb, card)) != null) {
++                return true;
+             }
+         }
+         return false;
+diff --git a/forge-game/src/main/java/forge/game/staticability/StaticAbilityCombatDamageToughness.java b/forge-game/src/main/java/forge/game/staticability/StaticAbilityCombatDamageToughness.java
+index ddce97b9..379ecd9e 100644
+--- a/forge-game/src/main/java/forge/game/staticability/StaticAbilityCombatDamageToughness.java
++++ b/forge-game/src/main/java/forge/game/staticability/StaticAbilityCombatDamageToughness.java
+@@ -9,14 +9,9 @@ public class StaticAbilityCombatDamageToughness {
+     public static boolean combatDamageToughness(final Card card)  {
+         final Game game = card.getGame();
+         for (final Card ca : game.getCardsIn(ZoneType.STATIC_ABILITIES_SOURCE_ZONES)) {
+-            for (final StaticAbility stAb : ca.getStaticAbilities()) {
+-                if (!stAb.checkConditions(StaticAbilityMode.CombatDamageToughness)) {
+-                    continue;
+-                }
+-
+-                if (applyCombatDamageToughnessAbility(stAb, card)) {
+-                    return true;
+-                }
++            if (ca.getCurrentState().firstApplicableStatic(StaticAbilityMode.CombatDamageToughness,
++                    stAb -> applyCombatDamageToughnessAbility(stAb, card)) != null) {
++                return true;
+             }
+         }
+         return false;
+diff --git a/forge-game/src/main/java/forge/game/staticability/StaticAbilityContinuous.java b/forge-game/src/main/java/forge/game/staticability/StaticAbilityContinuous.java
+index 97f901b0..18c0eaad 100644
+--- a/forge-game/src/main/java/forge/game/staticability/StaticAbilityContinuous.java
++++ b/forge-game/src/main/java/forge/game/staticability/StaticAbilityContinuous.java
+@@ -55,6 +55,37 @@ import java.util.stream.Collectors;
+  */
+ public final class StaticAbilityContinuous {
+
++    // Only share the two adjacent reads of a simple battlefield count. General
++    // amount expressions may consume randomness or evaluate other abilities.
++    private static Integer pairedCount(StaticAbility ability, Card host, Player controller, String name) {
++        if (ability.getClass() != StaticAbility.class || host.getClass() != Card.class
++                || !StringUtils.isAlpha(name)) return null;
++        final String formula = ability.getSVar(name);
++        final String prefix = "Count$Valid ";
++        if (formula == null || !formula.startsWith(prefix)) return null;
++        final String restriction = formula.substring(prefix.length());
++        final int dot = restriction.indexOf('.');
++        if (dot >= 0 && !restriction.substring(dot).equals(".YouCtrl")
++                && !restriction.substring(dot).equals(".YouDontCtrl")) return null;
++        switch (dot < 0 ? restriction : restriction.substring(0, dot)) {
++            case "Plains", "Island", "Swamp", "Mountain", "Forest", "Land",
++                    "Artifact", "Creature", "Enchantment", "Planeswalker", "Battle" -> { }
++            default -> { return null; }
++        }
++        if (ability.isIntrinsic() && !ability.hasParam("LockInText")
++                && (!host.getChangedTextColorWords().isEmpty() || !host.getChangedTextTypeWords().isEmpty())) {
++            return null;
++        }
++
++        // Keep xCount's deduplicated zone snapshot, phasing and LKI controller
++        // semantics. A custom card may override the array predicate.
++        final CardCollectionView cards = host.getGame().getCardsIn(Collections.singletonList(ZoneType.Battlefield));
++        for (Card card : cards) {
++            if (card == null || card.getClass() != Card.class) return null;
++        }
++        return CardLists.getValidCardCount(cards, restriction, controller, host, ability);
++    }
++
+     // Private constructor to prevent instantiation
+     private StaticAbilityContinuous() {
+     }
+@@ -146,12 +177,18 @@ public final class StaticAbilityContinuous {
+         if (layer == StaticAbilityLayer.SETPT || layer == StaticAbilityLayer.CHARACTERISTIC) {
+             if (params.containsKey("SetPower")) {
+                 setP = params.get("SetPower");
+-                setPower = AbilityUtils.calculateAmount(hostCard, setP, stAb);
++                if (setP != null && setP.equals(params.get("SetToughness"))) {
++                    setToughness = pairedCount(stAb, hostCard, controller, setP);
++                }
++                setPower = setToughness != null ? setToughness.intValue()
++                        : AbilityUtils.calculateAmount(hostCard, setP, stAb);
+             }
+
+             if (params.containsKey("SetToughness")) {
+                 setT = params.get("SetToughness");
+-                setToughness = AbilityUtils.calculateAmount(hostCard, setT, stAb);
++                if (setToughness == null) {
++                    setToughness = AbilityUtils.calculateAmount(hostCard, setT, stAb);
++                }
+             }
+         }
+
+@@ -590,6 +627,19 @@ public final class StaticAbilityContinuous {
+             }
+         }
+
++        // Only these placeholders depend on the recipient. The card
++        // reads the strings and creates its own keyword instances.
++        boolean expandPerCard = false;
++        if (addKeywords != null && !affectedCards.isEmpty()) {
++            for (String text : addKeywords) {
++                if (text == null || text.contains("CardColors") || text.contains("cardColors")
++                        || text.contains("CardManaCost") || text.contains("ConvertedManaCost")) {
++                    expandPerCard = true;
++                    break;
++                }
++            }
++        }
++
+         // start modifying the cards
+         for (Card affectedCard : affectedCards) {
+             // Gain control
+@@ -729,8 +779,8 @@ public final class StaticAbilityContinuous {
+
+             // add keywords
+             if ((addKeywords != null && !addKeywords.isEmpty()) || removeKeywords != null || removeAbilities != null) {
+-                List<String> newKeywords = null;
+-                if (addKeywords != null) {
++                List<String> newKeywords = addKeywords;
++                if (expandPerCard) {
+                     newKeywords = Lists.newArrayList(addKeywords);
+                     final List<String> extraKeywords = Lists.newArrayList();
+
+@@ -1089,6 +1139,25 @@ public final class StaticAbilityContinuous {
+             return new CardCollection(hostCard); // will always be the card itself
+         }
+
++        // Filter the fresh source snapshot directly. An entry overlay must
++        // still take precedence over an equal live card. MayPlay retains the
++        // Shaman's Trance handling below.
++        if (preList.isEmpty() && stAb.hasParam("Affected") && !stAb.hasParam("MayPlay")) {
++            final CardCollectionView candidates;
++            if (stAb.hasParam("AffectedDefined")) {
++                candidates = AbilityUtils.getDefinedCards(hostCard, stAb.getParam("AffectedDefined"), stAb)
++                        .filter(CardPredicates.phasedIn());
++            } else if (stAb.hasParam("AffectedZone")) {
++                candidates = game.getCardsIn(ZoneType.listValueOf(stAb.getParam("AffectedZone")));
++            } else {
++                candidates = game.getCardsIn(ZoneType.Battlefield);
++            }
++            final CardCollection matches = CardLists.filterStaticCandidates(candidates,
++                    stAb.getParam("Affected"), controller, hostCard, stAb, false);
++            matches.removeAll(stAb.getIgnoreEffectCards());
++            return matches;
++        }
++
+         // non - CharacteristicDefining
+         CardCollection affectedCards = new CardCollection();
+
+@@ -1114,7 +1183,7 @@ public final class StaticAbilityContinuous {
+         if (stAb.hasParam("AffectedDefined")) {
+             affectedCards.addAll(definedCards);
+         } else if (stAb.hasParam("AffectedZone")) {
+-            affectedCards.addAll(game.getCardsIn(ZoneType.listValueOf(stAb.getParam("AffectedZone"))));
++            game.addStaticCandidates(affectedCards, stAb.getParam("AffectedZone"));
+         } else {
+             affectedCards.addAll(game.getCardsIn(ZoneType.Battlefield));
+         }
+@@ -1125,7 +1194,8 @@ public final class StaticAbilityContinuous {
+                 affectedCardsOriginal = new CardCollection(affectedCards);
+             }
+
+-            affectedCards = CardLists.getValidCards(affectedCards, stAb.getParam("Affected"), controller, hostCard, stAb);
++            affectedCards = CardLists.filterStaticCandidates(affectedCards,
++                    stAb.getParam("Affected"), controller, hostCard, stAb, true);
+
+             // Add back all cards that are in other player's graveyard, and meet the restrictions without YouOwn/YouCtrl (treat it as in your graveyard)
+             if (affectedCardsOriginal != null) {
+diff --git a/forge-game/src/main/java/forge/game/trigger/TriggerHandler.java b/forge-game/src/main/java/forge/game/trigger/TriggerHandler.java
+index 0625d468..82a727ff 100644
+--- a/forge-game/src/main/java/forge/game/trigger/TriggerHandler.java
++++ b/forge-game/src/main/java/forge/game/trigger/TriggerHandler.java
+@@ -67,6 +67,7 @@ public class TriggerHandler {
+     }
+
+     private void registerActiveTriggersForCard(final Card c, final CardCollectionView lastStateBattlefield) {
++        if (c.getClass() == Card.class && c.getCurrentState().hasNoTriggerSources()) return;
+         for (final Trigger t : c.getTriggers()) {
+             if (c.isInPlay() && lastStateBattlefield != null && !lastStateBattlefield.contains(c) && t.looksBackInTime()) {
+                 continue;
+diff --git a/forge-game/src/main/java/forge/game/zone/PlayerZone.java b/forge-game/src/main/java/forge/game/zone/PlayerZone.java
+index 23fc695c..062f2e00 100644
+--- a/forge-game/src/main/java/forge/game/zone/PlayerZone.java
++++ b/forge-game/src/main/java/forge/game/zone/PlayerZone.java
+@@ -19,6 +19,8 @@ package forge.game.zone;
+
+ import com.google.common.collect.Iterables;
+ import forge.game.card.Card;
++import forge.game.card.CardCollection;
++import forge.game.card.CardCollectionView;
+ import forge.game.card.CardLists;
+ import forge.game.keyword.Keyword;
+ import forge.game.player.Player;
+@@ -100,6 +102,28 @@ public class PlayerZone extends Zone {
+         return Lang.getInstance().getPossessedObject(player.toString(), zoneType.toString());
+     }
+
++    // Flashback and action searches merge many small zones. Filter into
++    // the caller's ordered set instead of building a set for every zone.
++    public final void addCardsPlayerCanActivate(Player who, CardCollection result) {
++        if (getClass() != PlayerZone.class) {
++            result.addAll(getCardsPlayerCanActivate(who));
++            return;
++        }
++        final CardCollectionView cards = getCards(false);
++        if (cards.isEmpty()) return;
++        final boolean own = who == player;
++        if (own && (is(ZoneType.Battlefield) || is(ZoneType.Hand))) {
++            result.addAll(cards);
++            return;
++        }
++        final Predicate<Card> filter = own ? new OwnCardsActivationFilter() : alienCardsActivationFilter(who);
++        final boolean topOnly = is(ZoneType.Library);
++        for (Card card : cards) {
++            if (filter.test(card)) result.add(card);
++            if (topOnly) break;
++        }
++    }
++
+     public Iterable<Card> getCardsPlayerCanActivate(Player who) {
+         Iterable<Card> cl = getCards(false);
+         boolean checkingForOwner = who == player;
+diff --git a/forge-game/src/main/java/forge/game/zone/ZoneType.java b/forge-game/src/main/java/forge/game/zone/ZoneType.java
+index 6e1b7047..9dd1863a 100644
+--- a/forge-game/src/main/java/forge/game/zone/ZoneType.java
++++ b/forge-game/src/main/java/forge/game/zone/ZoneType.java
+@@ -58,6 +58,9 @@ public enum ZoneType implements ITranslatable {
+         return trackableProperty;
+     }
+
++    private static final ZoneType[] ZONES = values();
++    private static final java.util.regex.Pattern ZONE_SEPARATOR = java.util.regex.Pattern.compile("[, ]+");
++
+     public static ZoneType smartValueOf(final String value) {
+         if (value == null) {
+             return null;
+@@ -66,7 +69,7 @@ public enum ZoneType implements ITranslatable {
+             return null;
+         }
+         final String valToCompate = value.trim();
+-        for (final ZoneType v : ZoneType.values()) {
++        for (final ZoneType v : ZONES) {
+             if (v.name().compareToIgnoreCase(valToCompate) == 0) {
+                 return v;
+             }
+@@ -78,8 +81,15 @@ public enum ZoneType implements ITranslatable {
+         if ("All".equals(values)) {
+             return List.of(Battlefield, Hand, Graveyard, Exile, Stack, Library, Command);
+         }
++        // Repeated static and replacement checks usually name one zone.
++        // Keep a fresh, mutable result and the original parser for mixed lists.
++        if (values.indexOf(',') < 0 && values.indexOf(' ') < 0) {
++            final List<ZoneType> result = new ArrayList<>(1);
++            result.add(smartValueOf(values));
++            return result;
++        }
+         final List<ZoneType> result = new ArrayList<>();
+-        for (final String s : values.split("[, ]+")) {
++        for (final String s : ZONE_SEPARATOR.split(values)) {
+             ZoneType zt = ZoneType.smartValueOf(s);
+             if (zt != null) {
+                 result.add(zt);

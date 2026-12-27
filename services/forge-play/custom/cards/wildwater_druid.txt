@@ -1,0 +1,8 @@
+Name:Wildwater Druid
+ManaCost:2 G
+Types:Creature Merfolk Druid
+PT:3/3
+T:Mode$ ChangesZone | Origin$ Any | Destination$ Battlefield | ValidCard$ Card.Self | Execute$ TrigFlood | TriggerDescription$ When this creature enters, for each player, choose up to one target noncreature artifact or noncreature enchantment that player controls. Turn those permanents face down. They're Island lands. (They have no other types or abilities.)
+SVar:TrigFlood:DB$ SetState | ValidTgts$ Artifact.nonCreature,Enchantment.nonCreature | TgtPrompt$ For each player, choose up to one target noncreature artifact or noncreature enchantment that player controls | TargetMin$ 0 | TargetMax$ OneEach | TargetsForEachPlayer$ True | Mode$ TurnFaceDown | FaceDownSetType$ Land & Island
+SVar:OneEach:PlayerCountPlayers$Amount
+Oracle:When this creature enters, for each player, choose up to one target noncreature artifact or noncreature enchantment that player controls. Turn those permanents face down. They're Island lands. (They have no other types or abilities.)

@@ -1,0 +1,7 @@
+Name:Call Forth the Deep
+ManaCost:2 U
+Types:Enchantment
+S:Mode$ Continuous | Affected$ Kraken.YouCtrl,Leviathan.YouCtrl,Octopus.YouCtrl,Serpent.YouCtrl,Whale.YouCtrl | AddPower$ 1 | AddToughness$ 1 | Description$ Sea monsters you control get +1/+1. (Krakens, Leviathans, Octopuses, Serpents, and Whales are sea monsters.)
+T:Mode$ ChangesZone | Origin$ Any | Destination$ Battlefield | ValidCard$ Kraken.YouCtrl,Leviathan.YouCtrl,Octopus.YouCtrl,Serpent.YouCtrl,Whale.YouCtrl | TriggerZones$ Battlefield | Execute$ TrigDraw | TriggerDescription$ Whenever a sea monster you control enters, draw a card.
+SVar:TrigDraw:DB$ Draw | Defined$ You | NumCards$ 1
+Oracle:Sea monsters you control get +1/+1. (Krakens, Leviathans, Octopuses, Serpents, and Whales are sea monsters.)\nWhenever a sea monster you control enters, draw a card.

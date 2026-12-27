@@ -1,0 +1,10 @@
+Name:Unflinching Shark
+ManaCost:2 R
+Types:Creature Shark Pirate
+PT:3/3
+T:Mode$ DamageDoneOnce | ValidTarget$ Card.Self,Creature.IsCommander+YouOwn+Other | TriggerZones$ Battlefield | Execute$ TrigDamage | TriggerDescription$ Whenever this creature or your commander is dealt damage, this creature deals that much damage to target opponent.
+SVar:TrigDamage:DB$ DealDamage | ValidTgts$ Opponent | NumDmg$ X
+SVar:X:TriggerCount$DamageAmount
+K:Mayhem:1 R
+SVar:HasCombatEffect:TRUE
+Oracle:Whenever this creature or your commander is dealt damage, this creature deals that much damage to target opponent.\nMayhem {1}{R} (You may cast this card from your graveyard for {1}{R} if you discarded it this turn. Timing rules still apply.)

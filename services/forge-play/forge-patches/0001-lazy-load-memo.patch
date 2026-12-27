@@ -1,0 +1,23 @@
+diff --git a/forge-core/src/main/java/forge/StaticData.java b/forge-core/src/main/java/forge/StaticData.java
+index d97ff35f..06288444 100644
+--- a/forge-core/src/main/java/forge/StaticData.java
++++ b/forge-core/src/main/java/forge/StaticData.java
+@@ -366,10 +366,18 @@ public class StaticData {
+             if (missingLazyCards.contains(key)) {
+                 return false;
+             }
++            // loaded once already (marker kept in the same set, so resetLazyLoadedCards clears it): a new attempt
++            // would only rescan every edition and add nothing - this ran on every view update of such a card
++            if (setCode == null && missingLazyCards.contains(key + "|loaded")) {
++                return true;
++            }
+             attemptToLoadCard(cardName, setCode);
+             lazyLoadDepth++;
+             try {
+                 if (commonCards.getRules(cardName, true) != null || variantCards.getRules(cardName, true) != null) {
++                    if (setCode == null) {
++                        missingLazyCards.add(key + "|loaded");
++                    }
+                     return true;
+                 }
+                 missingLazyCards.add(key);

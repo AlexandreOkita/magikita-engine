@@ -1,0 +1,9 @@
+Name:Mobile Emporium
+ManaCost:1 W
+Types:Artifact Creature Crab Construct
+PT:0/5
+K:Defender
+S:Mode$ Continuous | Affected$ You | AddKeyword$ Hexproof | Description$ You have hexproof.
+T:Mode$ Phase | Phase$ Main1 | ValidPlayer$ Opponent | TriggerZones$ Battlefield | Execute$ TrigDraw | TriggerDescription$ At the beginning of each opponent's first main phase, that player may pay {1}. If they do, you and that player each draw a card.
+SVar:TrigDraw:DB$ Draw | Defined$ You & TriggeredPlayer | NumCards$ 1 | UnlessCost$ 1 | UnlessPayer$ TriggeredPlayer | UnlessSwitched$ True
+Oracle:Defender\nYou have hexproof.\nAt the beginning of each opponent's first main phase, that player may pay {1}. If they do, you and that player each draw a card.

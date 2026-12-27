@@ -1,0 +1,11 @@
+Name:Hulking Kelpshell
+ManaCost:9 G
+Types:Creature Leviathan Crab
+PT:10/10
+K:Vigilance
+K:Trample
+A:AB$ Mill | Cost$ 2 G Discard<1/CARDNAME> | ActivationZone$ Hand | Defined$ You | NumCards$ 4 | RememberMilled$ True | SubAbility$ DBTrigger | SpellDescription$ Mill four cards. When you do, return up to one target land card from your graveyard to the battlefield tapped.
+SVar:DBTrigger:DB$ ImmediateTrigger | ConditionDefined$ Remembered | ConditionPresent$ Card | Execute$ TrigReturn | SubAbility$ DBCleanup | TriggerDescription$ When you do, return up to one target land card from your graveyard to the battlefield tapped.
+SVar:TrigReturn:DB$ ChangeZone | Origin$ Graveyard | Destination$ Battlefield | Tapped$ True | ValidTgts$ Land.YouOwn | TargetMin$ 0 | TargetMax$ 1 | TgtPrompt$ Select up to one target land card in your graveyard
+SVar:DBCleanup:DB$ Cleanup | ClearRemembered$ True
+Oracle:Vigilance, trample\n{2}{G}, Discard this card: Mill four cards. When you do, return up to one target land card from your graveyard to the battlefield tapped.

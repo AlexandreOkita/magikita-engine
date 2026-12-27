@@ -1,0 +1,10 @@
+Name:Careful Crafter
+ManaCost:3 W
+Types:Creature Seal Artificer
+PT:2/5
+K:Vigilance
+A:AB$ ChoosePlayer | Cost$ T | Defined$ You | Choices$ Player.Opponent | ChoiceTitle$ Choose an opponent to gain control of the token | AILogic$ Curse | SubAbility$ DBGive | SpellDescription$ An opponent of your choice gains control of target token you control. You create two tokens that are copies of it.
+SVar:DBGive:DB$ GainControl | ValidTgts$ Permanent.token+YouCtrl | TgtPrompt$ Select target token you control | NewController$ ChosenPlayer | SubAbility$ DBCopy
+SVar:DBCopy:DB$ CopyPermanent | Defined$ Targeted | NumCopies$ 2 | SubAbility$ DBCleanup
+SVar:DBCleanup:DB$ Cleanup | ClearChosenPlayer$ True
+Oracle:Vigilance\n{T}: An opponent of your choice gains control of target token you control. You create two tokens that are copies of it.

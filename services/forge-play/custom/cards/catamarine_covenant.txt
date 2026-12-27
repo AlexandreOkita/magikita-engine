@@ -1,0 +1,11 @@
+Name:Catamarine Covenant
+ManaCost:R W
+Types:Enchantment
+T:Mode$ AttackersDeclared | AttackingPlayer$ Opponent | AttackedTarget$ Opponent | TriggerZones$ Battlefield | Execute$ TrigToken | TriggerDescription$ Whenever an opponent attacks one or more of your other opponents, you and the attacking player each create a Treasure token.
+SVar:TrigToken:DB$ Token | TokenScript$ c_a_treasure_sac | TokenOwner$ You & TriggeredAttackingPlayer
+A:AB$ Sacrifice | Cost$ 2 R W Sac<1/CARDNAME/this enchantment> | Defined$ You | Amount$ SacX | SacValid$ Artifact.token | RememberSacrificed$ True | Optional$ True | SubAbility$ DBSeals | SpellDescription$ Sacrifice any number of artifact tokens. Create that many 2/2 white Seal creature tokens.
+SVar:DBSeals:DB$ Token | TokenScript$ w_2_2_seal | TokenOwner$ You | TokenAmount$ SealX | SubAbility$ DBCleanup
+SVar:DBCleanup:DB$ Cleanup | ClearRemembered$ True
+SVar:SacX:Count$Valid Artifact.token+YouCtrl
+SVar:SealX:Remembered$Amount
+Oracle:Whenever an opponent attacks one or more of your other opponents, you and the attacking player each create a Treasure token.\n{2}{R}{W}, Sacrifice this enchantment: Sacrifice any number of artifact tokens. Create that many 2/2 white Seal creature tokens.

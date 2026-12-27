@@ -1,0 +1,13 @@
+Name:Carcha, War-Blooded
+ManaCost:3 U R
+Types:Legendary Creature Shark Pirate
+PT:5/4
+K:Trample
+K:Haste
+T:Mode$ Attacks | ValidCard$ Card.Self | Execute$ TrigDiscardHand | OptionalDecider$ You | TriggerZones$ Battlefield | TriggerDescription$ Whenever NICKNAME attacks, you may discard all the cards in your hand. If you do, draw that many cards.
+SVar:TrigDiscardHand:AB$ Draw | Cost$ Discard<1/Hand> | NumCards$ X
+SVar:X:Discarded$Amount
+T:Mode$ Discarded | ValidCard$ Land.YouCtrl | TriggerZones$ Battlefield | Execute$ TrigToken | TriggerDescription$ Whenever you discard a land card, create a 2/2 red Shark Pirate creature token with trample.
+SVar:TrigToken:DB$ Token | TokenScript$ r_2_2_shark_pirate_trample | TokenOwner$ You
+SVar:HasAttackEffect:TRUE
+Oracle:Trample, haste\nWhenever Carcha attacks, you may discard all the cards in your hand. If you do, draw that many cards.\nWhenever you discard a land card, create a 2/2 red Shark Pirate creature token with trample.

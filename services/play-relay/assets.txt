@@ -1,0 +1,11 @@
+ai
+blockdata
+cardsfolder
+defaults
+editions
+formats
+languages/en-US.properties
+licenses
+lists
+setlookup
+tokenscripts

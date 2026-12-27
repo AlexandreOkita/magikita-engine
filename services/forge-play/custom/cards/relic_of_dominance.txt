@@ -1,0 +1,9 @@
+Name:Relic of Dominance
+ManaCost:3
+Types:Artifact
+T:Mode$ SpellCast | ValidCard$ Card.IsCommander | ValidActivatingPlayer$ You | TriggerZones$ Battlefield | Execute$ TrigMill | TriggerDescription$ Whenever you cast a commander spell, target player mills cards equal to the amount of mana spent to cast it.
+SVar:TrigMill:DB$ Mill | ValidTgts$ Player | TgtPrompt$ Select target player to mill | NumCards$ X
+SVar:X:TriggeredCard$CastTotalManaSpent
+A:AB$ Mana | Cost$ T | Produced$ Any | SpellDescription$ Add one mana of any color.
+A:AB$ ChangeZoneAll | Cost$ 1 T Exile<1/CARDNAME> | ValidTgts$ Player | Origin$ Graveyard | Destination$ Library | ChangeType$ Card | Shuffle$ True | SpellDescription$ Target player shuffles their graveyard into their library.
+Oracle:Whenever you cast a commander spell, target player mills cards equal to the amount of mana spent to cast it.\n{T}: Add one mana of any color.\n{1}, {T}, Exile this artifact: Target player shuffles their graveyard into their library.

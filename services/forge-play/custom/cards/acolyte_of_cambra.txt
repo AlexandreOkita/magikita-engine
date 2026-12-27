@@ -1,0 +1,8 @@
+Name:Acolyte of Cambra
+ManaCost:4 W W
+Types:Creature Seal Cleric
+PT:4/4
+K:Vigilance
+T:Mode$ ChangesZone | Origin$ Any | Destination$ Battlefield | ValidCard$ Card.wasCastByYou+Self | Execute$ TrigCopy | TriggerDescription$ When this creature enters, if you cast it, for each token you control, create a token that's a copy of it.
+SVar:TrigCopy:DB$ CopyPermanent | Defined$ Valid Permanent.token+YouCtrl | AILogic$ DuplicatePerms
+Oracle:Vigilance\nWhen this creature enters, if you cast it, for each token you control, create a token that's a copy of it.

@@ -1,0 +1,7 @@
+Name:Synchronized Swim
+ManaCost:5 G U
+Types:Sorcery
+K:Convoke
+A:SP$ Draw | Defined$ You | NumCards$ X | SpellDescription$ Draw a card for each creature you control.
+SVar:X:Count$Valid Creature.YouCtrl
+Oracle:Convoke (Your creatures can help cast this spell. Each creature you tap while casting this spell pays for {1} or one mana of that creature's color.)\nDraw a card for each creature you control.

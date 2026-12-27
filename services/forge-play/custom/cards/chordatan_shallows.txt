@@ -1,0 +1,11 @@
+Name:Chordatan Shallows
+ManaCost:no cost
+Types:Land Reef
+R:Event$ Moved | ValidCard$ Card.Self | Destination$ Battlefield | ReplaceWith$ ETBTapped | ReplacementResult$ Updated | Description$ This land enters tapped.
+SVar:ETBTapped:DB$ Tap | Defined$ Self | ETB$ True
+A:AB$ Mana | Cost$ T | Produced$ Combo U R | SpellDescription$ Add {U} or {R}.
+A:AB$ Draw | Cost$ 3 Discard<1/CARDNAME> | ActivationZone$ Hand | SorcerySpeed$ True | PrecostDesc$ Flow — | Defined$ You | NumCards$ 1 | RememberDrawn$ True | SubAbility$ DBFlowTrigger | SpellDescription$ Draw a card. When you do, put a +1/+1 counter on target creature you control. Activate only as a sorcery.
+SVar:DBFlowTrigger:DB$ ImmediateTrigger | ConditionDefined$ Remembered | ConditionPresent$ Card | Execute$ TrigFlowCounter | SubAbility$ DBFlowCleanup | TriggerDescription$ When you do, put a +1/+1 counter on target creature you control.
+SVar:TrigFlowCounter:DB$ PutCounter | ValidTgts$ Creature.YouCtrl | TgtPrompt$ Select target creature you control | CounterType$ P1P1 | CounterNum$ 1
+SVar:DBFlowCleanup:DB$ Cleanup | ClearRemembered$ True
+Oracle:This land enters tapped.\n{T}: Add {U} or {R}.\nFlow {3} ({3}, Discard this card: Draw a card. When you do, put a +1/+1 counter on target creature you control. Flow only as a sorcery.)

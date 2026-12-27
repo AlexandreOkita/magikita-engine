@@ -1,0 +1,15 @@
+Name:The Cephaloporium
+ManaCost:4 R W
+Types:Legendary Creature Octopus
+PT:6/8
+T:Mode$ Phase | Phase$ BeginCombat | ValidPlayer$ You | TriggerZones$ Battlefield | Execute$ TrigChoosePlayer1 | TriggerDescription$ At the beginning of combat on your turn, choose a player. They put two +1/+1 counters on each creature they control. Choose a second player to draw two cards. Then choose a third player to create three Treasure tokens.
+SVar:TrigChoosePlayer1:DB$ ChoosePlayer | ConditionCheckSVar$ X | ConditionSVarCompare$ GE3 | Defined$ You | Choices$ Player | RememberChosen$ True | ChoiceTitle$ Choose a player to put two +1/+1 counters on each creature they control (then a second player draws two cards and a third creates three Treasures) | SubAbility$ DBChooseOfTwo
+SVar:DBChooseOfTwo:DB$ ChoosePlayer | ConditionCheckSVar$ X | ConditionSVarCompare$ LE2 | Defined$ You | Choices$ Player | RememberChosen$ True | ChoiceTitle$ Choose a player to put two +1/+1 counters on each creature they control (the other player will draw two cards; with no third player, nobody creates Treasures) | SubAbility$ DBCounters
+SVar:DBCounters:DB$ PutCounterAll | ValidCards$ Creature.ControlledBy ChosenPlayer | Placer$ ChosenPlayer | CounterType$ P1P1 | CounterNum$ 2 | SubAbility$ DBChoosePlayer2
+SVar:DBChoosePlayer2:DB$ ChoosePlayer | Defined$ You | Choices$ Player.!IsRemembered | RememberChosen$ True | ChoiceTitle$ Choose a second player to draw two cards | SubAbility$ DBDraw
+SVar:DBDraw:DB$ Draw | Defined$ ChosenPlayer | NumCards$ 2 | SubAbility$ DBChoosePlayer3
+SVar:DBChoosePlayer3:DB$ ChoosePlayer | ConditionCheckSVar$ X | ConditionSVarCompare$ GE3 | Defined$ You | Choices$ Player.!IsRemembered | RememberChosen$ True | ChoiceTitle$ Choose a third player to create three Treasure tokens | SubAbility$ DBTokens
+SVar:DBTokens:DB$ Token | ConditionCheckSVar$ X | ConditionSVarCompare$ GE3 | TokenAmount$ 3 | TokenScript$ c_a_treasure_sac | TokenOwner$ ChosenPlayer | SubAbility$ DBCleanup
+SVar:DBCleanup:DB$ Cleanup | ClearRemembered$ True | ClearChosenPlayer$ True
+SVar:X:PlayerCountPlayers$Amount
+Oracle:At the beginning of combat on your turn, choose a player. They put two +1/+1 counters on each creature they control. Choose a second player to draw two cards. Then choose a third player to create three Treasure tokens. (They're artifacts with "{T}, Sacrifice this token: Add one mana of any color.")

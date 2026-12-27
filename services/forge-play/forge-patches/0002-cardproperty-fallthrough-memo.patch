@@ -1,0 +1,38 @@
+diff --git a/forge-game/src/main/java/forge/game/card/CardProperty.java b/forge-game/src/main/java/forge/game/card/CardProperty.java
+index b80d25f4..05c1190a 100644
+--- a/forge-game/src/main/java/forge/game/card/CardProperty.java
++++ b/forge-game/src/main/java/forge/game/card/CardProperty.java
+@@ -39,6 +39,7 @@ import org.apache.commons.lang3.tuple.Pair;
+ import java.util.*;
+
+ public class CardProperty {
++    private static final java.util.Set<String> FALL_THROUGH = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+     public static boolean cardHasProperty(Card card, String property, Player sourceController, Card source, CardTraitBase spellAbility) {
+         final Game game = card.getGame();
+@@ -56,6 +57,11 @@ public class CardProperty {
+             }
+         }
+
++        // a property that matched none of the branches below before goes straight to the card state check: every
++        // branch test depends on the property string only (CanBeSacrificedBy, which also tests the ability, is not kept)
++        if (FALL_THROUGH.contains(property)) {
++            return card.getCurrentState().hasProperty(property, sourceController, source, spellAbility);
++        }
+         if (property.equals("noName")) {
+             if (!card.hasNoName()) {
+                 return false;
+@@ -2126,8 +2132,11 @@ public class CardProperty {
+                 }
+             }
+             return new CheckCanPayManaCost().check();
+-        } else if (!card.getCurrentState().hasProperty(property, sourceController, source, spellAbility)) {
+-            return false;
++        } else {
++            if (!property.equals("CanBeSacrificedBy")) {
++                FALL_THROUGH.add(property);
++            }
++            return card.getCurrentState().hasProperty(property, sourceController, source, spellAbility);
+         }
+         return true;
+     }

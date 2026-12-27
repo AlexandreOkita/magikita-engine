@@ -1,0 +1,12 @@
+Name:Seasoned Swordsmer
+ManaCost:2 W
+Types:Creature Merfolk Warrior
+PT:2/2
+T:Mode$ Phase | Phase$ BeginCombat | ValidPlayer$ You | TriggerZones$ Battlefield | Execute$ TrigDive | TriggerDescription$ At the beginning of combat on your turn, you may tap an untapped Merfolk you control. If you do, this creature dives. (It can't be blocked until it deals combat damage while attacking.)
+SVar:TrigDive:AB$ Effect | Cost$ tapXType<1/Merfolk> | RememberObjects$ Self | ExileOnMoved$ Battlefield | Duration$ Permanent | StaticAbilities$ Diving | Triggers$ Surfaced
+SVar:Diving:Mode$ CantBlockBy | ValidAttacker$ Card.IsRemembered | Description$ This creature dives. (It can't be blocked until it deals combat damage while attacking.)
+SVar:Surfaced:Mode$ DamageDealtOnce | CombatDamage$ True | ValidSource$ Card.IsRemembered+attacking | Execute$ EndDive | Static$ True
+SVar:EndDive:DB$ ChangeZone | Defined$ Self | Origin$ Command | Destination$ Exile
+T:Mode$ DamageDone | ValidSource$ Card.Self | ValidTarget$ Player.withMoreLandsThanYou | CombatDamage$ True | TriggerZones$ Battlefield | OptionalDecider$ You | Execute$ TrigPlains | TriggerDescription$ Whenever this creature deals combat damage to a player who controls more lands than you, you may search your library for a basic Plains card, put it onto the battlefield tapped, then shuffle.
+SVar:TrigPlains:DB$ ChangeZone | Origin$ Library | Destination$ Battlefield | Tapped$ True | ChangeType$ Plains.Basic | ChangeNum$ 1
+Oracle:At the beginning of combat on your turn, you may tap an untapped Merfolk you control. If you do, this creature dives. (It can't be blocked until it deals combat damage while attacking.)\nWhenever this creature deals combat damage to a player who controls more lands than you, you may search your library for a basic Plains card, put it onto the battlefield tapped, then shuffle.

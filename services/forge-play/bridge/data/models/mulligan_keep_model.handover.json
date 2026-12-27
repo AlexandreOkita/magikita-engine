@@ -1,0 +1,38 @@
+{
+  "model": "data/models\\mulligan_keep_model",
+  "kind": "keep",
+  "architecture": "plain_xgboost",
+  "trees_txt": "mulligan_keep_model.txt",
+  "sha1_txt": "3803ca1edacc1958307563b5a5002feb4b44db28",
+  "columns": 45,
+  "threshold": 0.5,
+  "rule": {
+    "keep": "keep when score >= 0.50, else mulligan; hand number 4 and later: always keep"
+  },
+  "report": {
+    "train_rows": 670035,
+    "val_rows": 78045,
+    "trees": 697,
+    "val_outcome_adjusted": {
+      "n": 78045,
+      "won": 0.8445,
+      "mean_p": 0.8344,
+      "logloss": 0.2305,
+      "brier": 0.0697,
+      "ece": 0.0202,
+      "auc": 0.9313
+    },
+    "val_raw_human": {
+      "n": 78045,
+      "won": 0.8558,
+      "mean_p": 0.8344,
+      "logloss": 0.2418,
+      "brier": 0.0743,
+      "ece": 0.0313,
+      "auc": 0.9226
+    },
+    "val_raw_agree_pct": 89.7,
+    "val_adjusted_agree_pct": 90.54,
+    "pred_mull_rate_pct": 14.11
+  }
+}

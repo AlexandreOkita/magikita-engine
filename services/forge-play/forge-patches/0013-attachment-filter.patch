@@ -1,0 +1,12 @@
+diff --git a/forge-game/src/main/java/forge/game/card/CardProperty.java b/forge-game/src/main/java/forge/game/card/CardProperty.java
+--- a/forge-game/src/main/java/forge/game/card/CardProperty.java
++++ b/forge-game/src/main/java/forge/game/card/CardProperty.java
+@@ -575,7 +575,7 @@
+                 }
+             }
+         } else if (property.startsWith("EquippedBy") || property.startsWith("AttachedBy")) {
+-            String prop = property.substring(10);
++            String prop = property.substring(10).trim();
+             if (!StringUtils.isBlank(prop)) {
+                 boolean found = false;
+                 for (final Card c : AbilityUtils.getDefinedCards(source, prop, spellAbility)) {

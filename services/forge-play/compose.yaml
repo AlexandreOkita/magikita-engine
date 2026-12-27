@@ -1,0 +1,66 @@
+services:
+  forge-build:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: forge-build
+      # FORGE_PATCHES=0 builds plain upstream Forge (forge-patches/README.md)
+      args:
+        FORGE_PATCHES: ${FORGE_PATCHES:-1}
+    image: deckbench-forge-build:local
+    # Build-check container exits immediately; no network ports or DB credentials.
+    network_mode: none
+  bridge:
+    profiles: [development]
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: bridge
+      # Restarting the local bridge skips the Java tests; run them with SKIP_TESTS=false, and Fly's build always does.
+      args:
+        SKIP_TESTS: ${SKIP_TESTS:-true}
+        FORGE_PATCHES: ${FORGE_PATCHES:-1}
+    image: deckbench-forge-bridge:local
+    environment:
+      FORGE_BRIDGE_TOKEN: ${FORGE_BRIDGE_TOKEN:-}
+      # Bot seats use rl.play.TabAgent:mode=full by default; set to "forge" or "none" to use Forge's AI.
+      FORGE_BOT_AGENT: ${FORGE_BOT_AGENT:-rl.play.TabAgent:mode=full}
+      # Optional: "1" plays every match as a four-player free-for-all instead of 2v2 (README, "Free-for-all").
+      FORGE_FREE_FOR_ALL: ${FORGE_FREE_FOR_ALL:-}
+      # Development only: the local table shows each bot's thinking and the bots' hands. Never set on a deployed bridge.
+      FORGE_DEV_REVEAL: "1"
+      FORGE_BOT_PACE_MS: "800"
+      FORGE_READ_MS: "6000"
+    volumes:
+      # Over the image's own copy, so a changed card script needs only a restart (custom/README.md).
+      - ./custom:/root/.forge/custom
+    ports:
+      - "127.0.0.1:8088:8080"
+    mem_limit: 3g
+    cpus: 2
+    init: true
+    restart: "no"
+  # A player's own computer: reached only through the relay, with a hosted table's rules (services/play-relay/README.md).
+  own-computer:
+    profiles: [own-computer]
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: bridge
+      args:
+        SKIP_TESTS: ${SKIP_TESTS:-true}
+        FORGE_PATCHES: ${FORGE_PATCHES:-1}
+    image: deckbench-forge-bridge:local
+    environment:
+      PLAY_RELAY_URL: ${PLAY_RELAY_URL:-http://host.docker.internal:8790}
+      # Without a code it asks this site for one and prints the address to confirm it at.
+      PLAY_SITE_URL: ${PLAY_SITE_URL:-http://host.docker.internal:3000}
+      PLAY_HOST_TOKEN: ${PLAY_HOST_TOKEN:-}
+      # Inside the container: a restart connects by itself, a new container asks again.
+      PLAY_HOST_TOKEN_FILE: /root/host-code.txt
+    volumes:
+      - ./custom:/root/.forge/custom
+    mem_limit: 3g
+    cpus: 2
+    init: true
+    restart: "no"

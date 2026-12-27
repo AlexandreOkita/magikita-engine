@@ -1,0 +1,9 @@
+Name:Commander's Rally
+ManaCost:5 W W
+Types:Sorcery
+A:SP$ RepeatEach | RepeatPlayers$ Player | RepeatSubAbility$ DBCommanders | ChangeZoneTable$ True | SpellDescription$ Each player returns all creature cards that share a creature type with their commander from their graveyard to the battlefield.
+SVar:DBCommanders:DB$ Cleanup | ClearImprinted$ True | SubAbility$ DBNote
+SVar:DBNote:DB$ Pump | ImprintCards$ ValidAll Card.IsCommander+RememberedPlayerOwn+!inZoneLibrary+!inZoneHand | SubAbility$ DBReturn
+SVar:DBReturn:DB$ ChangeZoneAll | ChangeType$ Creature.RememberedPlayerOwn+sharesCreatureTypeWith Imprinted | Origin$ Graveyard | Destination$ Battlefield | SubAbility$ DBForget
+SVar:DBForget:DB$ Cleanup | ClearImprinted$ True
+Oracle:Each player returns all creature cards that share a creature type with their commander from their graveyard to the battlefield.

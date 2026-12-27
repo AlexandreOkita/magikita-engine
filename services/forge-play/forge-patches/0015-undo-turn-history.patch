@@ -1,0 +1,47 @@
+diff --git a/forge-game/src/main/java/forge/game/undo/GameMemento.java b/forge-game/src/main/java/forge/game/undo/GameMemento.java
+index a2e3ac6..f25350f 100644
+--- a/forge-game/src/main/java/forge/game/undo/GameMemento.java
++++ b/forge-game/src/main/java/forge/game/undo/GameMemento.java
+@@ -1,6 +1,7 @@
+ package forge.game.undo;
+ 
+ import com.google.common.collect.Multimap;
++import com.google.common.collect.MultimapBuilder;
+ import com.google.common.collect.Table;
+ import forge.trackable.TrackableProperty;
+ import forge.trackable.TrackableObject;
+@@ -68,6 +69,10 @@ public final class GameMemento {
+     private static final int INITIAL_SCRATCH = 1024;
+ 
+     private static final Map<Class<?>, Kind> KINDS = new ConcurrentHashMap<>();
++
++    // What MultimapBuilder makes for list values: a nested Guava class that owns its entries, unlike the views
++    // computeKind leaves out by their name. Zone keeps the cards that entered it this turn in one.
++    private static final Class<?> BUILT_LIST_MULTIMAP = MultimapBuilder.hashKeys().arrayListValues().build().getClass();
+     private static final Map<Class<?>, ClassInfo> INFOS = new ConcurrentHashMap<>();
+     private static final MethodHandles.Lookup LOOKUP = MethodHandles.lookup();
+     private static final ThreadLocal<Recorder> STANDALONE = ThreadLocal.withInitial(Recorder::new);
+@@ -633,6 +638,7 @@ public final class GameMemento {
+                 ArrayList.class, LinkedList.class, ArrayDeque.class, Stack.class,
+                 HashSet.class, LinkedHashSet.class, TreeSet.class, java.util.concurrent.LinkedBlockingDeque.class,
+                 com.google.common.collect.HashMultiset.class, com.google.common.collect.ArrayListMultimap.class,
++                BUILT_LIST_MULTIMAP,
+                 com.google.common.collect.HashBasedTable.class, com.google.common.collect.TreeBasedTable.class,
+                 PropertyMap.class, forge.util.collect.FSnapshotTable.class, forge.util.collect.FCollection.class,
+                 forge.game.card.CardCollection.class, forge.game.player.PlayerCollection.class,
+@@ -798,6 +804,7 @@ public final class GameMemento {
+         if (target instanceof forge.game.spellability.SpellAbility.KeywordAmounts p) { return p.isEmpty(); }
+         if (target instanceof forge.game.spellability.SpellAbility.PaidLists p) { return p.isEmpty(); }
+         if (type == HashSet.class || type == LinkedHashSet.class) { return ((HashSet<?>) target).isEmpty(); }
++        if (type == BUILT_LIST_MULTIMAP) { return ((Multimap<?, ?>) target).isEmpty(); }
+         if (type == forge.game.spellability.TargetChoices.class) {
+             return ((forge.game.spellability.TargetChoices) target).isEmpty();
+         }
+@@ -994,6 +1001,7 @@ public final class GameMemento {
+         final String n = c.getName();
+         final boolean isMap = Map.class.isAssignableFrom(c), isMulti = Multimap.class.isAssignableFrom(c),
+                 isTable = Table.class.isAssignableFrom(c), isCol = Collection.class.isAssignableFrom(c);
++        if (c == BUILT_LIST_MULTIMAP) { return Kind.MULTIMAP; }
+         if (isMap || isMulti || isTable || isCol) {
+             if (n.contains("Immutable") || n.contains("Unmodifiable")) { return Kind.LEAF; }
+             // JDK/Guava view classes (keySet(), subList(), ...) would write through to their backing store

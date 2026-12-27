@@ -1,0 +1,54 @@
+diff --git a/forge-game/src/main/java/forge/util/SimMark.java b/forge-game/src/main/java/forge/util/SimMark.java
+--- a/forge-game/src/main/java/forge/util/SimMark.java
++++ b/forge-game/src/main/java/forge/util/SimMark.java
+@@ -1,4 +1,6 @@
+ package forge.util;
++
++import java.util.function.LongConsumer;
+
+ /** Optional bridge hook. Positive depth means the current thread is evaluating
+  * a line whose game and view are restored on exit. Never infer this from the
+@@ -6,14 +8,24 @@
+ public final class SimMark {
+     private SimMark() {}
+
+-    private static final ThreadLocal<Integer> DEPTH = new ThreadLocal<>();
++    private static final LongConsumer UNLIMITED = size -> {};
++    private static final ThreadLocal<LongConsumer> CHECK = new ThreadLocal<>();
+
+     public static void depth(int depth) {
+-        if (depth > 0) DEPTH.set(depth);
+-        else DEPTH.remove();
++        depth(depth, UNLIMITED);
++    }
++
++    public static void depth(int depth, LongConsumer check) {
++        if (depth > 0) CHECK.set(check);
++        else CHECK.remove();
++    }
++
++    public static void checkManaExpansion(long characters) {
++        LongConsumer check = CHECK.get();
++        if (check != null) check.accept(characters);
+     }
+
+     public static boolean active() {
+-        return DEPTH.get() != null;
++        return CHECK.get() != null;
+     }
+ }
+diff --git a/forge-game/src/main/java/forge/game/ability/effects/ReplaceManaEffect.java b/forge-game/src/main/java/forge/game/ability/effects/ReplaceManaEffect.java
+--- a/forge-game/src/main/java/forge/game/ability/effects/ReplaceManaEffect.java
++++ b/forge-game/src/main/java/forge/game/ability/effects/ReplaceManaEffect.java
+@@ -72,7 +72,10 @@
+             }
+         } else if (sa.hasParam("ReplaceAmount")) {
+             // replace amount = multiples
+-            replaced = StringUtils.repeat(replaced, " ", Integer.parseInt(sa.getParam("ReplaceAmount")));
++            final int copies = Integer.parseInt(sa.getParam("ReplaceAmount"));
++            // Check before allocating. Outside a marked simulation there is no limit.
++            forge.util.SimMark.checkManaExpansion(((long) replaced.length() + 1) * copies - 1);
++            replaced = StringUtils.repeat(replaced, " ", copies);
+         }
+         params.put(AbilityKey.Mana, replaced);
+         // effect was updated

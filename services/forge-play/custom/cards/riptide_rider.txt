@@ -1,0 +1,12 @@
+Name:Riptide Rider
+ManaCost:2 U
+Types:Creature Shark Pirate
+PT:3/2
+K:Flash
+T:Mode$ ChangesZone | Origin$ Any | Destination$ Battlefield | ValidCard$ Card.Self,Creature.Shark+Other+YouCtrl | TriggerZones$ Battlefield | Execute$ DBDive | TriggerDescription$ Whenever this creature or another Shark you control enters, that creature dives. (It can't be blocked until it deals combat damage while attacking.)
+SVar:DBDive:DB$ Effect | RememberObjects$ TriggeredCard | ExileOnMoved$ Battlefield | Duration$ Permanent | StaticAbilities$ Diving | Triggers$ Surfaced
+SVar:Diving:Mode$ CantBlockBy | ValidAttacker$ Card.IsRemembered | Description$ This creature dives. (It can't be blocked until it deals combat damage while attacking.)
+SVar:Surfaced:Mode$ DamageDealtOnce | CombatDamage$ True | ValidSource$ Card.IsRemembered+attacking | Execute$ EndDive | Static$ True
+SVar:EndDive:DB$ ChangeZone | Defined$ Self | Origin$ Command | Destination$ Exile
+S:Mode$ CastWithFlash | ValidCard$ Card.Shark | ValidSA$ Spell | Caster$ You | Description$ You may cast Shark spells as though they had flash.
+Oracle:Flash\nWhenever this creature or another Shark you control enters, that creature dives. (It can't be blocked until it deals combat damage while attacking.)\nYou may cast Shark spells as though they had flash.

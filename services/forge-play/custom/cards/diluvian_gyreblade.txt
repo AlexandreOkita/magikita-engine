@@ -1,0 +1,14 @@
+Name:Diluvian Gyreblade
+ManaCost:2 W
+Types:Kindred Artifact Merfolk Equipment
+T:Mode$ ChangesZone | Origin$ Any | Destination$ Battlefield | ValidCard$ Card.Self | Execute$ TrigAttach | TriggerDescription$ When this Equipment enters, attach it to target Merfolk creature you control. That creature dives. (It can't be blocked until it deals combat damage while attacking.)
+SVar:TrigAttach:DB$ Attach | ValidTgts$ Creature.Merfolk+YouCtrl | TgtPrompt$ Select target Merfolk creature you control | SubAbility$ DBDive
+SVar:DBDive:DB$ Effect | RememberObjects$ Targeted | ExileOnMoved$ Battlefield | Duration$ Permanent | StaticAbilities$ Diving | Triggers$ Surfaced
+SVar:Diving:Mode$ CantBlockBy | ValidAttacker$ Card.IsRemembered | Description$ This creature dives. (It can't be blocked until it deals combat damage while attacking.)
+SVar:Surfaced:Mode$ DamageDealtOnce | CombatDamage$ True | ValidSource$ Card.IsRemembered+attacking | Execute$ EndDive | Static$ True
+SVar:EndDive:DB$ ChangeZone | Defined$ Self | Origin$ Command | Destination$ Exile
+T:Mode$ DamageDone | ValidSource$ Creature.EquippedBy | ValidTarget$ Player | CombatDamage$ True | TriggerZones$ Battlefield | Execute$ TrigToken | TriggerDescription$ Whenever equipped creature deals combat damage to a player, create that many 1/1 blue Merfolk creature tokens.
+SVar:TrigToken:DB$ Token | TokenScript$ u_1_1_merfolk | TokenOwner$ You | TokenAmount$ X
+SVar:X:TriggerCount$DamageAmount
+K:Equip:2
+Oracle:When this Equipment enters, attach it to target Merfolk creature you control. That creature dives. (It can't be blocked until it deals combat damage while attacking.)\nWhenever equipped creature deals combat damage to a player, create that many 1/1 blue Merfolk creature tokens.\nEquip {2}

@@ -1,0 +1,8 @@
+Name:Reven's Strategist
+ManaCost:2 U
+Types:Creature Merfolk Advisor
+PT:2/4
+T:Mode$ Phase | Phase$ BeginCombat | ValidPlayer$ You | TriggerZones$ Battlefield | Execute$ TrigImmediateTrig | TriggerDescription$ At the beginning of combat on your turn, you may tap two untapped Merfolk you control. When you do, target creature gains myriad until end of turn. (Whenever it attacks, for each opponent other than defending player, you may create a token copy that's tapped and attacking that player or a planeswalker they control. Exile the tokens at end of combat.)
+SVar:TrigImmediateTrig:AB$ ImmediateTrigger | Cost$ tapXType<2/Merfolk> | Execute$ TrigPump | TriggerDescription$ When you do, target creature gains myriad until end of turn.
+SVar:TrigPump:DB$ Pump | ValidTgts$ Creature | TgtPrompt$ Select target creature to gain myriad | KW$ Myriad
+Oracle:At the beginning of combat on your turn, you may tap two untapped Merfolk you control. When you do, target creature gains myriad until end of turn. (Whenever it attacks, for each opponent other than defending player, you may create a token copy that's tapped and attacking that player or a planeswalker they control. Exile the tokens at end of combat.)

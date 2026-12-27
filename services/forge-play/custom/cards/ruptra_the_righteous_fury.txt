@@ -1,0 +1,12 @@
+Name:Ruptra, the Righteous Fury
+ManaCost:5 R R
+Types:Legendary Creature Whale God
+PT:7/4
+T:Mode$ Phase | Phase$ BeginCombat | ValidPlayer$ Opponent | ActivationLimit$ 1 | TriggerZones$ Battlefield | Execute$ TrigGoad | TriggerDescription$ At the beginning of the first combat phase on each opponent's turn, creatures that player controls are goaded until end of combat. (Those creatures attack if able and attack a player other than you if able.)
+SVar:TrigGoad:DB$ Goad | Defined$ Valid Creature.ControlledBy TriggeredPlayer | Duration$ UntilEndOfCombat | ConditionFirstCombat$ True
+T:Mode$ AttackersDeclared | CheckSVar$ AttackedThisTurn | SVarCompare$ LEAttackingNow | NoResolvingCheck$ True | TriggerZones$ Battlefield | Execute$ TrigUntap | TriggerDescription$ Whenever a player attacks for the first time each turn, untap all attacking creatures. After this phase, there is an additional combat phase.
+SVar:TrigUntap:DB$ UntapAll | ValidCards$ Creature.attacking | SubAbility$ DBAddCombat
+SVar:DBAddCombat:DB$ AddPhase | ExtraPhase$ Combat | AfterPhase$ EndCombat
+SVar:AttackedThisTurn:PlayerCountPlayers$AttackersDeclared
+SVar:AttackingNow:Count$Valid Creature.attacking
+Oracle:At the beginning of the first combat phase on each opponent's turn, creatures that player controls are goaded until end of combat. (Those creatures attack if able and attack a player other than you if able.)\nWhenever a player attacks for the first time each turn, untap all attacking creatures. After this phase, there is an additional combat phase.

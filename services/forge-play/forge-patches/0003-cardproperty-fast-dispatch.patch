@@ -1,0 +1,46 @@
+diff --git a/forge-game/src/main/java/forge/game/card/CardProperty.java b/forge-game/src/main/java/forge/game/card/CardProperty.java
+index 05c1190a..a1b2c3d4 100644
+--- a/forge-game/src/main/java/forge/game/card/CardProperty.java
++++ b/forge-game/src/main/java/forge/game/card/CardProperty.java
+@@ -57,6 +57,41 @@ public class CardProperty {
+             }
+         }
+
++        // O(1) fast dispatch for the hottest exact-match properties before walking the 259-branch if/else-if chain
++        switch (property) {
++            case "YouCtrl": return controller.equals(sourceController);
++            case "YouDontCtrl": return !controller.equals(sourceController);
++            case "OppCtrl": return controller.getOpponents().contains(sourceController);
++            case "YourTeamCtrl": return controller.getTeam() == sourceController.getTeam();
++            case "YouOwn": return card.getOwner().equals(sourceController);
++            case "YouDontOwn": return !card.getOwner().equals(sourceController);
++            case "OppOwn": return card.getOwner().getOpponents().contains(sourceController);
++            case "Other": return !card.equals(source);
++            case "Self": return card.equals(source);
++            case "StrictlyOther": return !card.equalsWithGameTimestamp(source);
++            case "StrictlySelf": return card.equalsWithGameTimestamp(source);
++            case "Permanent": return card.isPermanent();
++            case "tapped": return card.isTapped();
++            case "untapped": return card.isUntapped();
++            case "faceDown": return card.isFaceDown();
++            case "faceUp": return !card.isFaceDown();
++            case "enchanted": return card.isEnchanted();
++            case "equipped": return card.isEquipped();
++            case "token": return card.isToken() || card.isTokenCard();
++            case "attacking": return combat != null && card.isAttacking();
++            case "blocking": return combat != null && combat.isBlocking(card);
++            case "blocked": return combat != null && combat.isBlocked(card);
++            case "unblocked": return combat != null && combat.isUnblocked(card);
++            case "IsCommander": return card.isCommander();
++            case "inZoneBattlefield": { final Zone lz = lki.getLastKnownZone(); return lz != null && lz.is(ZoneType.Battlefield); }
++            case "inZoneHand": { final Zone lz = lki.getLastKnownZone(); return lz != null && lz.is(ZoneType.Hand); }
++            case "inZoneGraveyard": { final Zone lz = lki.getLastKnownZone(); return lz != null && lz.is(ZoneType.Graveyard); }
++            case "inZoneExile": { final Zone lz = lki.getLastKnownZone(); return lz != null && lz.is(ZoneType.Exile); }
++            case "inZoneCommand": { final Zone lz = lki.getLastKnownZone(); return lz != null && lz.is(ZoneType.Command); }
++            case "inZoneStack": { final Zone lz = lki.getLastKnownZone(); return lz != null && lz.is(ZoneType.Stack); }
++            default: break;
++        }
++
+         // a property that matched none of the branches below before goes straight to the card state check: every
+         // branch test depends on the property string only (CanBeSacrificedBy, which also tests the ability, is not kept)
+         if (FALL_THROUGH.contains(property)) {

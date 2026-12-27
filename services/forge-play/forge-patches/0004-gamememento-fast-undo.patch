@@ -1,0 +1,495 @@
+diff --git a/forge-game/src/main/java/forge/game/undo/GameMemento.java b/forge-game/src/main/java/forge/game/undo/GameMemento.java
+index 18a481c..e9e8dda 100644
+--- a/forge-game/src/main/java/forge/game/undo/GameMemento.java
++++ b/forge-game/src/main/java/forge/game/undo/GameMemento.java
+@@ -3,6 +3,8 @@ package forge.game.undo;
+ import com.google.common.collect.Multimap;
+ import com.google.common.collect.Table;
+
++import java.lang.invoke.MethodHandles;
++import java.lang.invoke.VarHandle;
+ import java.lang.reflect.Array;
+ import java.lang.reflect.Field;
+ import java.lang.reflect.Modifier;
+@@ -54,6 +56,8 @@ public final class GameMemento {
+
+     private static final Map<Class<?>, Kind> KINDS = new ConcurrentHashMap<>();
+     private static final Map<Class<?>, ClassInfo> INFOS = new ConcurrentHashMap<>();
++    private static final MethodHandles.Lookup LOOKUP = MethodHandles.lookup();
++    private static final ThreadLocal<Recorder> STANDALONE = ThreadLocal.withInitial(Recorder::new);
+
+     // snapshot data
+
+@@ -201,6 +205,13 @@ public final class GameMemento {
+         final int[] pk;            // P_REF or a primitive kind, per field
+         final boolean[] stored;    // false for final fields: walked, but not stored or restored
+         final int nRefs, nPrims;   // number of stored reference / primitive fields
++        final Field[] storedRefFields;
++        final VarHandle[] storedRefVh;
++        final Field[] storedPrimFields;
++        final VarHandle[] storedPrimVh;
++        final int[] storedPrimKind;
++        final Field[] finalRefFields;
++        final VarHandle[] finalRefVh;
+
+         ClassInfo(Class<?> c) {
+             final List<Field> out = new ArrayList<>();
+@@ -214,30 +225,70 @@ public final class GameMemento {
+             fields = out.toArray(new Field[0]);
+             pk = new int[fields.length];
+             stored = new boolean[fields.length];
+-            int r = 0, p = 0;
++            int r = 0, p = 0, fr = 0;
+             for (int i = 0; i < fields.length; i++) {
+                 pk[i] = primKind(fields[i].getType());
+                 stored[i] = !Modifier.isFinal(fields[i].getModifiers());
+-                if (stored[i]) { if (pk[i] == P_REF) { r++; } else { p++; } }
++                if (stored[i]) {
++                    if (pk[i] == P_REF) { r++; } else { p++; }
++                } else if (pk[i] == P_REF) {
++                    fr++;
++                }
+             }
+             nRefs = r;
+             nPrims = p;
++            storedRefFields = r == 0 ? new Field[0] : new Field[r];
++            storedRefVh = r == 0 ? new VarHandle[0] : new VarHandle[r];
++            storedPrimFields = p == 0 ? new Field[0] : new Field[p];
++            storedPrimVh = p == 0 ? new VarHandle[0] : new VarHandle[p];
++            storedPrimKind = p == 0 ? NO_INTS : new int[p];
++            finalRefFields = fr == 0 ? new Field[0] : new Field[fr];
++            finalRefVh = fr == 0 ? new VarHandle[0] : new VarHandle[fr];
++            int ri = 0, pi = 0, fri = 0;
++            for (int i = 0; i < fields.length; i++) {
++                final Field f = fields[i];
++                VarHandle vh = null;
++                try {
++                    vh = MethodHandles.privateLookupIn(f.getDeclaringClass(), LOOKUP).unreflectVarHandle(f);
++                } catch (Throwable ignored) {
++                    vh = null;
++                }
++                if (stored[i]) {
++                    if (pk[i] == P_REF) {
++                        storedRefFields[ri] = f;
++                        storedRefVh[ri] = vh;
++                        ri++;
++                    } else {
++                        storedPrimFields[pi] = f;
++                        storedPrimVh[pi] = vh;
++                        storedPrimKind[pi] = pk[i];
++                        pi++;
++                    }
++                } else if (pk[i] == P_REF) {
++                    finalRefFields[fri] = f;
++                    finalRefVh[fri] = vh;
++                    fri++;
++                }
++            }
+         }
+     }
+
+     /** One tracked object and its latest snapshot. */
+     private static final class Node {
+-        final Object obj; final boolean isObj;   // isObj: plain game object (fields); otherwise a container / array
++        final Object obj; final Kind kind; final boolean isObj;   // isObj: plain game object (fields); otherwise a container / array
+         Snap snap; int gen;
+         int idx;                                 // position in the recorder's dense objs[] / conts[] array
+-        Node(Object obj, boolean isObj) { this.obj = obj; this.isObj = isObj; }
++        Node(Object obj, Kind kind) { this.obj = obj; this.kind = kind; this.isObj = kind == Kind.OBJECT; }
+     }
+
+     // the memento itself
+
+     // Full form (standalone mementos from capture(Object) / captureStandalone): every object and its snapshot.
++    // Partitioned in-place at capture time: [0 .. nObjs-1] are ObjSnap, [nObjs .. targets.length-1] are containers.
+     Object[] targets = NO_OBJECTS;   // package-private for tests
+     Snap[] snaps = NO_SNAPS;
++    private Kind[] targetKinds;
++    private int nObjs = -1;
+
+     // Delta form (mementos from Recorder.capture): the state lives in the recorder; this holds the way back.
+     private Recorder owner;
+@@ -255,7 +306,12 @@ public final class GameMemento {
+
+     /** One-off capture, independent of any recorder (full form). Prefer {@link Recorder#capture} for history. */
+     public static GameMemento capture(Object root) {
+-        return new Recorder().captureStandalone(root);
++        final Recorder rec = STANDALONE.get();
++        try {
++            return rec.captureStandalone(root);
++        } finally {
++            rec.clearStandalone();
++        }
+     }
+
+     /** Number of objects in the graph this memento describes (for logging / tuning). */
+@@ -306,40 +362,88 @@ public final class GameMemento {
+             return false;
+         }
+         // Fields first (so hash codes are right again), then container contents.
+-        for (int i = 0; i < targets.length; i++) {
+-            if (snaps[i] instanceof ObjSnap s) { writeFields(targets[i], s); }
+-        }
+-        for (int i = 0; i < targets.length; i++) {
+-            if (!(snaps[i] instanceof ObjSnap)) { restoreContainer(targets[i], snaps[i]); }
++        if (nObjs >= 0) {
++            for (int i = 0; i < nObjs; i++) {
++                writeFields(targets[i], (ObjSnap) snaps[i]);
++            }
++            for (int i = nObjs; i < targets.length; i++) {
++                restoreContainer(targets[i], snaps[i], targetKinds[i]);
++            }
++        } else {
++            for (int i = 0; i < targets.length; i++) {
++                if (snaps[i] instanceof ObjSnap s) { writeFields(targets[i], s); }
++            }
++            for (int i = 0; i < targets.length; i++) {
++                if (!(snaps[i] instanceof ObjSnap)) {
++                    final Kind k = targetKinds != null ? targetKinds[i] : kindOf(targets[i].getClass());
++                    restoreContainer(targets[i], snaps[i], k);
++                }
++            }
+         }
+         return true;
+     }
+
+     private void writeFields(Object o, ObjSnap s) {
+         final ClassInfo ci = s.ci;
+-        final Field[] fs = ci.fields;
+-        int ri = 0, pi = 0;
+-        for (int i = 0; i < fs.length; i++) {
+-            if (!ci.stored[i]) { continue; }
+-            try {
+-                if (ci.pk[i] == P_REF) { fs[i].set(o, s.refs[ri++]); }
+-                else { writePrim(fs[i], ci.pk[i], o, s.prims[pi++]); }
+-            } catch (Exception ex) {
+-                problems.add("write " + fs[i]);   // indexes were already advanced by the argument expressions
++        final Object[] refs = s.refs;
++        final VarHandle[] rvh = ci.storedRefVh;
++        final Field[] rfs = ci.storedRefFields;
++        for (int i = 0; i < refs.length; i++) {
++            final Object want = refs[i];
++            final VarHandle vh = rvh[i];
++            if (vh != null) {
++                if (vh.get(o) != want) { vh.set(o, want); }
++            } else {
++                try {
++                    if (rfs[i].get(o) != want) { rfs[i].set(o, want); }
++                } catch (Exception ex) {
++                    problems.add("write " + rfs[i]);
++                }
++            }
++        }
++        final long[] prims = s.prims;
++        final VarHandle[] pvh = ci.storedPrimVh;
++        final Field[] pfs = ci.storedPrimFields;
++        final int[] pks = ci.storedPrimKind;
++        for (int i = 0; i < prims.length; i++) {
++            final long want = prims[i];
++            final VarHandle vh = pvh[i];
++            final int pk = pks[i];
++            if (vh != null) {
++                switch (pk) {
++                    case P_INT: { final int w = (int) want; if ((int) vh.get(o) != w) { vh.set(o, w); } break; }
++                    case P_LONG: { if ((long) vh.get(o) != want) { vh.set(o, want); } break; }
++                    case P_BOOL: { final boolean w = want != 0L; if ((boolean) vh.get(o) != w) { vh.set(o, w); } break; }
++                    case P_DOUBLE: { if (Double.doubleToRawLongBits((double) vh.get(o)) != want) { vh.set(o, Double.longBitsToDouble(want)); } break; }
++                    case P_FLOAT: { if (Float.floatToRawIntBits((float) vh.get(o)) != (int) want) { vh.set(o, Float.intBitsToFloat((int) want)); } break; }
++                    case P_BYTE: { final byte w = (byte) want; if ((byte) vh.get(o) != w) { vh.set(o, w); } break; }
++                    case P_SHORT: { final short w = (short) want; if ((short) vh.get(o) != w) { vh.set(o, w); } break; }
++                    default: { final char w = (char) want; if ((char) vh.get(o) != w) { vh.set(o, w); } break; }
++                }
++            } else {
++                try {
++                    if (readPrim(pfs[i], pk, o) != want) { writePrim(pfs[i], pk, o, want); }
++                } catch (Exception ex) {
++                    problems.add("write " + pfs[i]);
++                }
+             }
+         }
+     }
+
+     @SuppressWarnings("unchecked")
+-    private void restoreContainer(Object c, Snap snap) {
++    private void restoreContainer(Object c, Snap snap, Kind kind) {
+         try {
+-            switch (kindOf(c.getClass())) {
++            switch (kind) {
+                 case ARRAY:
+                     if (snap instanceof PrimArrSnap p) {
+-                        System.arraycopy(p.copy, 0, c, 0, Array.getLength(p.copy));
++                        if (!samePrimArray(c, p.copy)) {
++                            System.arraycopy(p.copy, 0, c, 0, Array.getLength(p.copy));
++                        }
+                     } else {
+                         final Object[] items = ((SeqSnap) snap).items;
+-                        System.arraycopy(items, 0, c, 0, items.length);
++                        if (!sameItems((Object[]) c, items, items.length)) {
++                            System.arraycopy(items, 0, c, 0, items.length);
++                        }
+                     }
+                     break;
+                 case MAP: {
+@@ -353,6 +457,7 @@ public final class GameMemento {
+                 case MULTIMAP: {
+                     final Multimap<Object, Object> m = (Multimap<Object, Object>) c;
+                     final Object[] kv = ((SeqSnap) snap).items;
++                    if (sameMultimap(m, kv)) { break; }
+                     m.clear();
+                     for (int i = 0; i < kv.length; i += 2) { m.put(kv[i], kv[i + 1]); }
+                     break;
+@@ -360,6 +465,7 @@ public final class GameMemento {
+                 case TABLE: {
+                     final Table<Object, Object, Object> t = (Table<Object, Object, Object>) c;
+                     final Object[] rcv = ((SeqSnap) snap).items;
++                    if (sameTable(t, rcv)) { break; }
+                     t.clear();
+                     for (int i = 0; i < rcv.length; i += 3) { t.put(rcv[i], rcv[i + 1], rcv[i + 2]); }
+                     break;
+@@ -381,7 +487,13 @@ public final class GameMemento {
+     }
+
+     private static boolean sameElements(Collection<?> col, Object[] arr) {
+-        if (col.size() != arr.length) { return false; }
++        final int n = arr.length;
++        if (col.size() != n) { return false; }
++        if (n == 0) { return true; }
++        if (col instanceof RandomAccess && col instanceof List<?> list) {
++            for (int i = 0; i < n; i++) { if (list.get(i) != arr[i]) { return false; } }
++            return true;
++        }
+         int i = 0;
+         for (Object x : col) { if (x != arr[i++]) { return false; } }
+         return true;
+@@ -389,6 +501,7 @@ public final class GameMemento {
+
+     private static boolean sameMap(Map<?, ?> m, Object[] kv) {
+         if (m.size() * 2 != kv.length) { return false; }
++        if (kv.length == 0) { return true; }
+         int i = 0;
+         for (Map.Entry<?, ?> e : m.entrySet()) {
+             if (e.getKey() != kv[i] || e.getValue() != kv[i + 1]) { return false; }
+@@ -397,6 +510,28 @@ public final class GameMemento {
+         return true;
+     }
+
++    private static boolean sameMultimap(Multimap<?, ?> m, Object[] kv) {
++        if (m.size() * 2 != kv.length) { return false; }
++        if (kv.length == 0) { return true; }
++        int i = 0;
++        for (Map.Entry<?, ?> e : m.entries()) {
++            if (e.getKey() != kv[i] || e.getValue() != kv[i + 1]) { return false; }
++            i += 2;
++        }
++        return true;
++    }
++
++    private static boolean sameTable(Table<?, ?, ?> t, Object[] rcv) {
++        if (t.size() * 3 != rcv.length) { return false; }
++        if (rcv.length == 0) { return true; }
++        int i = 0;
++        for (Table.Cell<?, ?, ?> cell : t.cellSet()) {
++            if (cell.getRowKey() != rcv[i] || cell.getColumnKey() != rcv[i + 1] || cell.getValue() != rcv[i + 2]) { return false; }
++            i += 3;
++        }
++        return true;
++    }
++
+     /** Content equality of two primitive arrays of the same type (no allocation). */
+     private static boolean samePrimArray(Object a, Object b) {
+         if (a == b) { return true; }
+@@ -756,10 +891,23 @@ public final class GameMemento {
+                 } else {
+                     m.targets = new Object[wn];
+                     m.snaps = new Snap[wn];
++                    m.targetKinds = new Kind[wn];
++                    int oi = 0, ci = wn;
+                     for (int i = 0; i < wn; i++) {
+-                        m.targets[i] = work[i].obj;
+-                        m.snaps[i] = work[i].snap;
++                        final Node nd = work[i];
++                        if (nd.snap instanceof ObjSnap) {
++                            m.targets[oi] = nd.obj;
++                            m.snaps[oi] = nd.snap;
++                            m.targetKinds[oi] = nd.kind;
++                            oi++;
++                        } else {
++                            ci--;
++                            m.targets[ci] = nd.obj;
++                            m.snaps[ci] = nd.snap;
++                            m.targetKinds[ci] = nd.kind;
++                        }
+                     }
++                    m.nObjs = oi;
+                     // Standalone snapshots (notably AI rollback marks) also report their allocation
+                     // estimate. They use a separate Recorder from human undo history.
+                     m.captureBytes = allocatedBytes + Math.max(0L, scratchBytes() - scratchBefore)
+@@ -788,6 +936,18 @@ public final class GameMemento {
+                     + arr(ds.length) + arr(sRefs.length) + arr(sPrims.length);
+         }
+
++        private void clearStandalone() {
++            registry.clear();
++            if (objs.length > MAX_KEPT_SCRATCH) { objs = new Node[INITIAL_SCRATCH]; }
++            else { Arrays.fill(objs, 0, no, null); }
++            no = 0;
++            if (conts.length > MAX_KEPT_SCRATCH) { conts = new Node[INITIAL_SCRATCH]; }
++            else { Arrays.fill(conts, 0, nc, null); }
++            nc = 0;
++            liveBytes = 0L;
++            last = null;
++        }
++
+         private void releaseScratch() {
+             if (work.length > MAX_KEPT_SCRATCH) { work = new Node[INITIAL_SCRATCH]; }
+             else { Arrays.fill(work, 0, Math.min(wn, work.length), null); }
+@@ -861,7 +1021,7 @@ public final class GameMemento {
+             }
+             for (int i = 0; i < nc; i++) {
+                 final Node nd = conts[i];
+-                m.restoreContainer(nd.obj, nd.snap);
++                m.restoreContainer(nd.obj, nd.snap, nd.kind);
+             }
+             return true;
+         }
+@@ -899,10 +1059,12 @@ public final class GameMemento {
+         // snapshotting
+
+         private void enqueue(Object v) {
+-            if (v == null || kindOf(v.getClass()) == Kind.LEAF) { return; }
++            if (v == null) { return; }
++            final Kind k = kindOf(v.getClass());
++            if (k == Kind.LEAF) { return; }
+             Node n = registry.get(v);
+             if (n == null) {
+-                n = new Node(v, kindOf(v.getClass()) == Kind.OBJECT);
++                n = new Node(v, k);
+                 registry.put(v, n);
+                 link(n);
+             } else if (n.gen == gen) {
+@@ -914,10 +1076,9 @@ public final class GameMemento {
+         }
+
+         private Snap snapshot(Node n) {
+-            final Object o = n.obj;
+-            final Kind k = kindOf(o.getClass());
++            final Kind k = n.kind;
+             if (k == Kind.OBJECT) { return snapObject(n); }
+-            if (k == Kind.ARRAY && o.getClass().getComponentType().isPrimitive()) { return snapPrimArray(n); }
++            if (k == Kind.ARRAY && n.obj.getClass().getComponentType().isPrimitive()) { return snapPrimArray(n); }
+             return snapSequence(n, k);
+         }
+
+@@ -947,7 +1108,11 @@ public final class GameMemento {
+                     }
+                     break;
+                 default: // COLLECTION
+-                    for (Object x : (Collection<?>) o) { putSeq(x); }
++                    if (o instanceof RandomAccess && o instanceof List<?> list) {
++                        for (int i = 0, sz = list.size(); i < sz; i++) { putSeq(list.get(i)); }
++                    } else {
++                        for (Object x : (Collection<?>) o) { putSeq(x); }
++                    }
+                     break;
+             }
+             highWater = Math.max(highWater, sn);
+@@ -975,37 +1140,78 @@ public final class GameMemento {
+         private Snap snapObject(Node n) {
+             final Object o = n.obj;
+             final ClassInfo ci = infoOf(o.getClass());
+-            if (sRefs.length < ci.nRefs) { sRefs = new Object[Math.max(ci.nRefs, sRefs.length * 2)]; }
+-            if (sPrims.length < ci.nPrims) { sPrims = new long[Math.max(ci.nPrims, sPrims.length * 2)]; }
+-
+-            final Field[] fs = ci.fields;
+-            int ri = 0, pi = 0;
+-            for (int i = 0; i < fs.length; i++) {
+-                final boolean stored = ci.stored[i];
+-                if (ci.pk[i] == P_REF) {
+-                    Object v = null;
+-                    try { v = fs[i].get(o); } catch (IllegalAccessException e) { current.problems.add("read " + fs[i]); }
+-                    if (stored) { sRefs[ri++] = v; }
+-                    if (v != null) {
+-                        if (debugBlindSpots && kindOf(v.getClass()) == Kind.LEAF) { noteBlind(fs[i], v); }
+-                        enqueue(v);
++            final int nRefs = ci.nRefs, nPrims = ci.nPrims;
++            if (sRefs.length < nRefs) { sRefs = new Object[Math.max(nRefs, sRefs.length * 2)]; }
++            if (sPrims.length < nPrims) { sPrims = new long[Math.max(nPrims, sPrims.length * 2)]; }
++
++            final VarHandle[] rvh = ci.storedRefVh;
++            final Field[] rfs = ci.storedRefFields;
++            for (int i = 0; i < nRefs; i++) {
++                final Object v;
++                final VarHandle vh = rvh[i];
++                if (vh != null) {
++                    v = vh.get(o);
++                } else {
++                    Object tv = null;
++                    try { tv = rfs[i].get(o); } catch (IllegalAccessException e) { current.problems.add("read " + rfs[i]); }
++                    v = tv;
++                }
++                sRefs[i] = v;
++                if (v != null) {
++                    if (debugBlindSpots && kindOf(v.getClass()) == Kind.LEAF) { noteBlind(rfs[i], v); }
++                    enqueue(v);
++                }
++            }
++            final VarHandle[] fvh = ci.finalRefVh;
++            final Field[] ffs = ci.finalRefFields;
++            for (int i = 0; i < ffs.length; i++) {
++                final Object v;
++                final VarHandle vh = fvh[i];
++                if (vh != null) {
++                    v = vh.get(o);
++                } else {
++                    Object tv = null;
++                    try { tv = ffs[i].get(o); } catch (IllegalAccessException e) { current.problems.add("read " + ffs[i]); }
++                    v = tv;
++                }
++                if (v != null) {
++                    if (debugBlindSpots && kindOf(v.getClass()) == Kind.LEAF) { noteBlind(ffs[i], v); }
++                    enqueue(v);
++                }
++            }
++            final VarHandle[] pvh = ci.storedPrimVh;
++            final Field[] pfs = ci.storedPrimFields;
++            final int[] pks = ci.storedPrimKind;
++            for (int i = 0; i < nPrims; i++) {
++                final VarHandle vh = pvh[i];
++                final int pk = pks[i];
++                if (vh != null) {
++                    switch (pk) {
++                        case P_INT: sPrims[i] = (int) vh.get(o); break;
++                        case P_LONG: sPrims[i] = (long) vh.get(o); break;
++                        case P_BOOL: sPrims[i] = ((boolean) vh.get(o)) ? 1L : 0L; break;
++                        case P_DOUBLE: sPrims[i] = Double.doubleToRawLongBits((double) vh.get(o)); break;
++                        case P_FLOAT: sPrims[i] = Float.floatToRawIntBits((float) vh.get(o)); break;
++                        case P_BYTE: sPrims[i] = (byte) vh.get(o); break;
++                        case P_SHORT: sPrims[i] = (short) vh.get(o); break;
++                        default: sPrims[i] = (char) vh.get(o); break;
+                     }
+-                } else if (stored) {
++                } else {
+                     long v = 0L;
+-                    try { v = readPrim(fs[i], ci.pk[i], o); } catch (IllegalAccessException e) { current.problems.add("read " + fs[i]); }
+-                    sPrims[pi++] = v;
++                    try { v = readPrim(pfs[i], pk, o); } catch (IllegalAccessException e) { current.problems.add("read " + pfs[i]); }
++                    sPrims[i] = v;
+                 }
+             }
+-            highWater = Math.max(highWater, ri);
++            highWater = Math.max(highWater, nRefs);
+
+             if (n.snap instanceof ObjSnap prev && prev.ci == ci
+-                    && sameItems(prev.refs, sRefs, ri) && samePrims(prev.prims, sPrims, pi)) {
++                    && sameItems(prev.refs, sRefs, nRefs) && samePrims(prev.prims, sPrims, nPrims)) {
+                 lastReused++;
+                 return prev;
+             }
+             lastAllocated++;
+-            return new ObjSnap(ci, ri == 0 ? NO_OBJECTS : Arrays.copyOf(sRefs, ri),
+-                    pi == 0 ? NO_LONGS : Arrays.copyOf(sPrims, pi));
++            return new ObjSnap(ci, nRefs == 0 ? NO_OBJECTS : Arrays.copyOf(sRefs, nRefs),
++                    nPrims == 0 ? NO_LONGS : Arrays.copyOf(sPrims, nPrims));
+         }
+
+         private static boolean samePrims(long[] stored, long[] scratch, int n) {

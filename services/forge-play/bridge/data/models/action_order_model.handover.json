@@ -1,0 +1,22 @@
+{
+  "model": "data/models\\action_order_model",
+  "architecture": "plain_xgboost",
+  "trees_txt": "action_order_model.txt",
+  "sha1_txt": "705891fbf0590fdd41c942cb6bb20b7ef72e8a81",
+  "base_model": "data/models/step_action_model",
+  "columns": "250 = base (239) + 11 order columns",
+  "report": {
+    "train_rows": 100918,
+    "val_rows": 15997,
+    "trees": 58,
+    "val_metrics": {
+      "n": 15997,
+      "won": 0.3053,
+      "mean_p": 0.3418,
+      "logloss": 0.2294,
+      "brier": 0.0657,
+      "ece": 0.0565,
+      "auc": 0.9713
+    }
+  }
+}

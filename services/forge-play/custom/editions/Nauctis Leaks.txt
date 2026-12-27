@@ -1,0 +1,65 @@
+[metadata]
+Code=NACL
+Date=2026-12-15
+Name=Nauctis Leaks (local)
+Type=Custom_Set
+
+[cards]
+1 M Shredmouth, Captain's Shark
+2 M Carcha, War-Blooded
+3 R Harnessed Typhoon
+4 R Thrashing Triad
+5 R Unflinching Shark
+6 R Feastmount Arbiter
+7 R Captain of the Onslaught
+8 R Shark Pup
+9 R Chum Casters
+10 R Wobbegong
+11 R Riptide Rider
+12 M Spawn of Kalekao
+13 U Restrained Brute
+14 C Deepwater Prowler
+15 U Apex Extortionist
+16 U Ship in a Bottle
+17 C Chordatan Shallows
+18 M The Noble Serpent
+19 M Xeketh, Revenist Faithful
+20 R Beckoned Monstrosity
+21 U Vengeful Monstrosity
+22 U Call Forth the Deep
+23 R Deepdrinker
+24 U Disciple of Scales
+25 R Drown in Ink
+26 R Envelop in Darkness
+27 R Hulking Kelpshell
+28 U Kraken Sentinel
+29 R Lodea, the Storied Grave
+30 R Relic of Dominance
+31 R Rise from Below
+32 R Spiny Shipwrecker
+33 R Vivien, Stranders' Hope
+34 M Gallorte, Hard-Bargainer
+35 M The Cephaloporium
+36 R Pinneon Negotiators
+37 R Mobile Emporium
+38 R Careful Crafter
+39 R Anthrozoan
+40 R Catamarine Covenant
+41 R Ruptra, the Righteous Fury
+42 R Lure of Riches
+43 R Ral, Charting a Course
+44 R Hulldown Artisan
+45 R Acolyte of Cambra
+46 M Captain Hanno Corolean
+47 M Bala, Hammer of Halsia
+48 R Seasoned Swordsmer
+49 R Reven's Strategist
+50 R Synchronized Swim
+51 R Maratheon Spectacle
+52 R Wildwater Druid
+53 R Tideturner Lyrist
+54 R Diluvian Gyreblade
+55 R Commander's Rally
+56 R Pelagic Standard
+57 U Sea's Tithe
+58 R Turbulent Fields

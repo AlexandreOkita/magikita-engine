@@ -1,0 +1,10 @@
+Name:Harnessed Typhoon
+ManaCost:3 U
+Types:Sorcery
+A:SP$ Discard | AnyNumber$ True | Optional$ True | Mode$ TgtChoose | RememberDiscarded$ True | SubAbility$ DBDraw | AILogic$ DiscardUncastableAndExcess | StackDescription$ SpellDescription | SpellDescription$ Discard any number of cards, then draw that many cards. Create an X/X blue Shark creature token with flying, where X is the number of cards discarded this way.
+SVar:DBDraw:DB$ Draw | Defined$ You | NumCards$ X | SubAbility$ DBToken | StackDescription$ None
+SVar:DBToken:DB$ Token | TokenScript$ u_x_x_shark_flying | TokenOwner$ You | TokenPower$ X | TokenToughness$ X | SubAbility$ DBCleanup | StackDescription$ None
+SVar:DBCleanup:DB$ Cleanup | ClearRemembered$ True
+SVar:X:Count$RememberedSize
+K:Flashback:3 U
+Oracle:Discard any number of cards, then draw that many cards. Create an X/X blue Shark creature token with flying, where X is the number of cards discarded this way.\nFlashback {3}{U} (You may cast this card from your graveyard for its flashback cost. Then exile it.)

@@ -1,0 +1,351 @@
+{
+  "format": "mtg-delta-ranker-v1",
+  "score_formula": "base_weight * v_base + scale * (w_first * p_first + sum_k(weight_k * eval_k(F_me)) + sum_m(option_weights[m] * opt_feat_m))",
+  "base_weight": 1.0,
+  "w_first": 0.5,
+  "n_features": 33,
+  "features": [
+    {
+      "name": "me_lands",
+      "kind": "col",
+      "weight": 0.21179253417627159,
+      "col": "me_lands",
+      "idx": 6
+    },
+    {
+      "name": "me_cre",
+      "kind": "col",
+      "weight": 0.020252705954619067,
+      "col": "me_cre",
+      "idx": 9
+    },
+    {
+      "name": "me_nontoken_cre",
+      "kind": "linear",
+      "weight": 0.07144700863465822,
+      "terms": [
+        {
+          "col": "me_cre",
+          "idx": 9,
+          "coef": 1.0
+        },
+        {
+          "col": "me_tokens",
+          "idx": 33,
+          "coef": -1.0
+        }
+      ]
+    },
+    {
+      "name": "me_pow",
+      "kind": "col",
+      "weight": 0.0,
+      "col": "me_pow",
+      "idx": 10
+    },
+    {
+      "name": "me_tou",
+      "kind": "col",
+      "weight": 0.0,
+      "col": "me_tou",
+      "idx": 11
+    },
+    {
+      "name": "me_pow_evasive",
+      "kind": "col",
+      "weight": 0.0,
+      "col": "me_pow_evasive",
+      "idx": 17
+    },
+    {
+      "name": "me_lifelink_pow",
+      "kind": "col",
+      "weight": 0.0014546392827546868,
+      "col": "me_lifelink_pow",
+      "idx": 23
+    },
+    {
+      "name": "me_nonland",
+      "kind": "col",
+      "weight": 0.018635285515209987,
+      "col": "me_nonland",
+      "idx": 35
+    },
+    {
+      "name": "me_cmc_sum",
+      "kind": "col",
+      "weight": 0.015801434141013544,
+      "col": "me_cmc_sum",
+      "idx": 36
+    },
+    {
+      "name": "me_life",
+      "kind": "col",
+      "weight": 0.016732591022439024,
+      "col": "me_life",
+      "idx": 0
+    },
+    {
+      "name": "me_loyalty",
+      "kind": "col",
+      "weight": 0.0,
+      "col": "me_loyalty",
+      "idx": 32
+    },
+    {
+      "name": "h_q_sum",
+      "kind": "col",
+      "weight": 0.0,
+      "col": "h_q_sum",
+      "idx": 160
+    },
+    {
+      "name": "mb_q_sum",
+      "kind": "col",
+      "weight": 0.0,
+      "col": "mb_q_sum",
+      "idx": 241
+    },
+    {
+      "name": "mb_q_cre",
+      "kind": "col",
+      "weight": 0.0,
+      "col": "mb_q_cre",
+      "idx": 245
+    },
+    {
+      "name": "mb_q_non",
+      "kind": "col",
+      "weight": 0.008981641843307103,
+      "col": "mb_q_non",
+      "idx": 246
+    },
+    {
+      "name": "mb_engine_sum",
+      "kind": "prod_sum",
+      "weight": 0.048878511397149646,
+      "count_col": "mb_cv_n",
+      "count_idx": 240,
+      "mean_cols": [
+        "mb_m_r_card_draw",
+        "mb_m_r_ramp",
+        "mb_m_r_recursion",
+        "mb_m_r_anthem",
+        "mb_m_r_mana_rock_dork",
+        "mb_m_r_planeswalker"
+      ],
+      "mean_idxs": [
+        268,
+        269,
+        276,
+        281,
+        282,
+        283
+      ]
+    },
+    {
+      "name": "card_economy",
+      "kind": "linear",
+      "weight": 0.10306364873961946,
+      "terms": [
+        {
+          "col": "me_nonland",
+          "idx": 35,
+          "coef": 1.0
+        },
+        {
+          "col": "me_hand",
+          "idx": 2,
+          "coef": 1.0
+        }
+      ]
+    },
+    {
+      "name": "net_economy",
+      "kind": "linear",
+      "weight": 0.0,
+      "terms": [
+        {
+          "col": "me_nonland",
+          "idx": 35,
+          "coef": 1.0
+        },
+        {
+          "col": "me_hand",
+          "idx": 2,
+          "coef": 1.0
+        },
+        {
+          "col": "k_op_nonland",
+          "idx": 495,
+          "coef": -1.0
+        }
+      ]
+    },
+    {
+      "name": "n_dead",
+      "kind": "col",
+      "weight": 0.7425289337432777,
+      "col": "n_dead",
+      "idx": 459
+    },
+    {
+      "name": "k_opmin_life",
+      "kind": "col",
+      "weight": -0.022,
+      "col": "k_opmin_life",
+      "idx": 508
+    },
+    {
+      "name": "k_op_life",
+      "kind": "col",
+      "weight": -0.056692563154770226,
+      "col": "k_op_life",
+      "idx": 460
+    },
+    {
+      "name": "k_op_pow",
+      "kind": "col",
+      "weight": -0.08063180472365686,
+      "col": "k_op_pow",
+      "idx": 470
+    },
+    {
+      "name": "k_op_cre",
+      "kind": "col",
+      "weight": -0.06,
+      "col": "k_op_cre",
+      "idx": 469
+    },
+    {
+      "name": "k_op_nonland",
+      "kind": "col",
+      "weight": -0.08,
+      "col": "k_op_nonland",
+      "idx": 495
+    },
+    {
+      "name": "ob_q_sum",
+      "kind": "col",
+      "weight": -0.08,
+      "col": "ob_q_sum",
+      "idx": 322
+    },
+    {
+      "name": "ob_q_cre",
+      "kind": "col",
+      "weight": -0.1439294936551422,
+      "col": "ob_q_cre",
+      "idx": 326
+    },
+    {
+      "name": "ob_threat_sum",
+      "kind": "prod_sum",
+      "weight": 0.0,
+      "count_col": "ob_cv_n",
+      "count_idx": 321,
+      "mean_cols": [
+        "ob_m_r_card_draw",
+        "ob_m_r_big_creature",
+        "ob_m_r_evasive_creature",
+        "ob_m_r_anthem",
+        "ob_m_r_planeswalker"
+      ],
+      "mean_idxs": [
+        349,
+        360,
+        359,
+        362,
+        364
+      ]
+    },
+    {
+      "name": "h_castable",
+      "kind": "col",
+      "weight": 0.0,
+      "col": "h_castable",
+      "idx": 100
+    },
+    {
+      "name": "idle_castable",
+      "kind": "col",
+      "weight": 0.0,
+      "col": "idle_castable",
+      "idx": 158
+    },
+    {
+      "name": "land_drop_left",
+      "kind": "col",
+      "weight": -0.2951367911598127,
+      "col": "land_drop_left",
+      "idx": 132
+    },
+    {
+      "name": "cmd_idle",
+      "kind": "col",
+      "weight": 0.0,
+      "col": "cmd_idle",
+      "idx": 456
+    },
+    {
+      "name": "back_margin",
+      "kind": "col",
+      "weight": 0.0055703975898586154,
+      "col": "back_margin",
+      "idx": 573
+    },
+    {
+      "name": "k_op_hand",
+      "kind": "col",
+      "weight": 0.0,
+      "col": "k_op_hand",
+      "idx": 462
+    }
+  ],
+  "metadata": {
+    "version": 8,
+    "sign_constrained": true,
+    "anti_stalling": true,
+    "margin_trained": true,
+    "crn_augmented": true,
+    "stack_instant_aware": true,
+    "trained_on": "audit1-5 non-evalset_v1 reviewer pairs (83) + non-evalset_v1 CRN v6+v7 pairs (38)",
+    "n_train_pairs": 83,
+    "n_crn_pairs": 38,
+    "n_heldout_pairs": 9,
+    "logo_cv_pair": 0.7934782608695652,
+    "crn_pair_acc": 0.6578947368421053,
+    "unflagged_top2_flip": 0.2340289608177172,
+    "lam": 0.5,
+    "margin": 0.1,
+    "tau": 0.025,
+    "w_first_floor": 0.5,
+    "cap_bm": 0.006,
+    "crn_w": 0.3
+  },
+  "option_weights": {
+    "is_cmd_to_command_zone": 0.08,
+    "opt_spent_no_effect": -0.55,
+    "opt_pre_main_deferrable": -0.55,
+    "opt_is_lethal_attack": 0.55,
+    "opt_is_own_main_play": 0.03,
+    "opt_counters_opp_cmc": 0.18,
+    "opt_counters_ally_spell": -0.8,
+    "opt_ally_harm_only": -0.8,
+    "opt_land_unlocks_cast": 0.25,
+    "opt_other_turn_deferrable": -0.55,
+    "opt_tapped_land_free": 0.3,
+    "opt_pump_before_blocks": -0.55,
+    "opt_attack_exposes_me": -0.6,
+    "opt_chump_block": -0.6,
+    "opt_attack_trade_risk": -0.6,
+    "opt_activation_card_gain": 0.55,
+    "opt_activation_mana_spent": -0.01,
+    "opt_goader": 0.55,
+    "opt_opponent_out": 0.55,
+    "opt_sequence_triggers": 0.12,
+    "opt_team_power": 0.05,
+    "opt_exchange_cost": -0.35,
+    "opt_lost_response": -0.35
+  }
+}

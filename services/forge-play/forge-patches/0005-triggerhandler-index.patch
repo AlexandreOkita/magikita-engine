@@ -1,0 +1,219 @@
+diff --git a/forge-game/src/main/java/forge/game/trigger/TriggerHandler.java b/forge-game/src/main/java/forge/game/trigger/TriggerHandler.java
+index 96c9fef..0625d46 100644
+--- a/forge-game/src/main/java/forge/game/trigger/TriggerHandler.java
++++ b/forge-game/src/main/java/forge/game/trigger/TriggerHandler.java
+@@ -44,6 +44,52 @@ public class TriggerHandler {
+     private final Set<TriggerType> suppressedModes = EnumSet.noneOf(TriggerType.class);
+     private boolean allSuppressed = false;
+     private final List<Trigger> activeTriggers = new ArrayList<>();
++    private final Map<TriggerType, List<Trigger>> activeByMode = new EnumMap<>(TriggerType.class);
++    private final Set<Integer> activeTriggerIds = new HashSet<>();
++    private boolean libraryTriggersScanned = false;
++    private final Set<Integer> libraryTriggerCardIds = new HashSet<>();
++
++    private void ensureLibraryTriggersScanned() {
++        if (libraryTriggersScanned) {
++            return;
++        }
++        libraryTriggersScanned = true;
++        game.forEachCardInGame(c -> {
++            for (final Trigger t : c.getTriggers()) {
++                final String tz = t.getParam("TriggerZones");
++                if (tz != null && (tz.contains("Library") || tz.contains("All"))) {
++                    libraryTriggerCardIds.add(c.getId());
++                    break;
++                }
++            }
++            return true;
++        });
++    }
++
++    private void registerActiveTriggersForCard(final Card c, final CardCollectionView lastStateBattlefield) {
++        for (final Trigger t : c.getTriggers()) {
++            if (c.isInPlay() && lastStateBattlefield != null && !lastStateBattlefield.contains(c) && t.looksBackInTime()) {
++                continue;
++            }
++            if (isTriggerActive(t)) {
++                addActiveTrigger(t);
++            }
++        }
++    }
++
++    private void addActiveTrigger(final Trigger t) {
++        activeTriggers.add(t);
++        activeTriggerIds.add(t.getId());
++        final TriggerType mode = t.getMode();
++        if (mode != null) {
++            List<Trigger> list = activeByMode.get(mode);
++            if (list == null) {
++                list = new ArrayList<>(4);
++                activeByMode.put(mode, list);
++            }
++            list.add(t);
++        }
++    }
+
+     private final List<Trigger> delayedTriggers = new ArrayList<>();
+     private final List<Trigger> thisTurnDelayedTriggers = new ArrayList<>();
+@@ -207,17 +253,40 @@ public class TriggerHandler {
+             collectTriggerForWaiting();
+         }
+         activeTriggers.clear();
+-        game.forEachCardInGame(c -> {
+-            for (final Trigger t : c.getTriggers()) {
+-                if (c.isInPlay() && lastStateBattlefield != null && !lastStateBattlefield.contains(c) && t.looksBackInTime()) {
+-                    continue;
+-                }
+-                if (isTriggerActive(t)) {
+-                    activeTriggers.add(t);
++        activeByMode.clear();
++        activeTriggerIds.clear();
++        ensureLibraryTriggersScanned();
++        final boolean checkLib = !libraryTriggerCardIds.isEmpty();
++        for (Player player : game.getPlayers()) {
++            for (Card c : player.getZone(ZoneType.Graveyard).getCards()) {
++                registerActiveTriggersForCard(c, lastStateBattlefield);
++            }
++            for (Card c : player.getZone(ZoneType.Hand).getCards()) {
++                registerActiveTriggersForCard(c, lastStateBattlefield);
++            }
++            if (checkLib) {
++                for (Card c : player.getZone(ZoneType.Library).getCards()) {
++                    if (libraryTriggerCardIds.contains(c.getId())) {
++                        registerActiveTriggersForCard(c, lastStateBattlefield);
++                    }
+                 }
+             }
+-            return true;
+-        });
++            for (Card c : player.getZone(ZoneType.Battlefield).getCards(false)) {
++                registerActiveTriggersForCard(c, lastStateBattlefield);
++            }
++            for (Card c : player.getZone(ZoneType.Exile).getCards()) {
++                registerActiveTriggersForCard(c, lastStateBattlefield);
++            }
++            for (Card c : player.getCardsIn(ZoneType.PART_OF_COMMAND_ZONE)) {
++                registerActiveTriggersForCard(c, lastStateBattlefield);
++            }
++            for (Card c : player.getInboundTokens()) {
++                registerActiveTriggersForCard(c, lastStateBattlefield);
++            }
++        }
++        for (Card c : game.getStackZone().getCards()) {
++            registerActiveTriggersForCard(c, lastStateBattlefield);
++        }
+     }
+
+     public final void clearActiveTriggers(final Card c, Zone zoneFrom) {
+@@ -230,7 +299,19 @@ public class TriggerHandler {
+             }
+         }
+
+-        activeTriggers.removeAll(toBeRemoved);
++        if (!toBeRemoved.isEmpty()) {
++            activeTriggers.removeAll(toBeRemoved);
++            for (Trigger t : toBeRemoved) {
++                activeTriggerIds.remove(t.getId());
++                final TriggerType mode = t.getMode();
++                if (mode != null) {
++                    final List<Trigger> list = activeByMode.get(mode);
++                    if (list != null) {
++                        list.remove(t);
++                    }
++                }
++            }
++        }
+     }
+
+     public final void registerActiveTrigger(final Card c, final boolean onlyExtrinsic) {
+@@ -251,7 +332,7 @@ public class TriggerHandler {
+
+     public final boolean registerOneTrigger(final Trigger t) {
+         if (isTriggerActive(t)) {
+-            activeTriggers.add(t);
++            addActiveTrigger(t);
+             return true;
+         }
+         return false;
+@@ -279,8 +360,12 @@ public class TriggerHandler {
+     }
+
+     private void runStateTrigger(final Map<AbilityKey, Object> runParams) {
++        final List<Trigger> byMode = activeByMode.get(TriggerType.Always);
++        if (byMode == null || byMode.isEmpty()) {
++            return;
++        }
+         final TriggerWaiting wt = new TriggerWaiting(TriggerType.Always, runParams);
+-        for (final Trigger t: Lists.newArrayList(activeTriggers)) {
++        for (final Trigger t : new ArrayList<>(byMode)) {
+             if (canRunTrigger(t, wt)) {
+                 runSingleTrigger(t, wt, null);
+             }
+@@ -311,17 +396,21 @@ public class TriggerHandler {
+
+         final Map<AbilityKey, Object> runParams = wt.getParams();
+         // Copy triggers here, so things can be modified just in case
+-        final List<Trigger> delayedTriggersWorkingCopy = new ArrayList<>(delayedTriggers);
++        final List<Trigger> delayedTriggersWorkingCopy = delayedTriggers.isEmpty()
++                ? Collections.emptyList() : new ArrayList<>(delayedTriggers);
+         boolean checkStatics = false;
+
++        final List<Trigger> byMode = activeByMode.get(wt.getMode());
+         // Static ones should happen first
+-        for (final Trigger t : Lists.newArrayList(activeTriggers)) {
+-            if (t.isStatic() && canRunTrigger(t, wt)) {
+-                int trigAmt = 1 + StaticAbilityPanharmonicon.handlePanharmonicon(game, t, runParams);
+-                for (int i = 0; i < trigAmt; ++i) {
+-                    runSingleTrigger(t, wt, null);
++        if (byMode != null && !byMode.isEmpty()) {
++            for (final Trigger t : new ArrayList<>(byMode)) {
++                if (t.isStatic() && canRunTrigger(t, wt)) {
++                    int trigAmt = 1 + StaticAbilityPanharmonicon.handlePanharmonicon(game, t, runParams);
++                    for (int i = 0; i < trigAmt; ++i) {
++                        runSingleTrigger(t, wt, null);
++                    }
++                    checkStatics = true;
+                 }
+-                checkStatics = true;
+             }
+         }
+
+@@ -339,7 +428,9 @@ public class TriggerHandler {
+         }
+
+         final boolean wasCollected = wt.getTriggers() != null;
+-        final Iterable<Trigger> triggers = wasCollected ? wt.getTriggers() : activeTriggers;
++        final List<Trigger> currentByMode = wasCollected ? null : activeByMode.get(wt.getMode());
++        final Iterable<Trigger> triggers = wasCollected ? wt.getTriggers()
++                : (currentByMode != null ? currentByMode : Collections.emptyList());
+
+         // the trigger will be ordered later in MagicStack
+         for (final Trigger t : triggers) {
+@@ -387,11 +478,8 @@ public class TriggerHandler {
+             return false; // Host card isn't where it needs to be.
+         }
+
+-        for (Trigger t : this.activeTriggers) {
+-            // If an ID that matches this ID is already active, don't add it
+-            if (regtrig.getId() == t.getId()) {
+-                return false;
+-            }
++        if (activeTriggerIds.contains(regtrig.getId())) {
++            return false;
+         }
+
+         return true;
+@@ -592,8 +680,12 @@ public class TriggerHandler {
+         return getActiveTrigger(new TriggerWaiting(mode, runParams));
+     }
+     private List<Trigger> getActiveTrigger(final TriggerWaiting wt) {
++        final List<Trigger> byMode = activeByMode.get(wt.getMode());
++        if (byMode == null || byMode.isEmpty()) {
++            return Lists.newArrayList();
++        }
+         List<Trigger> trigger = Lists.newArrayList();
+-        for (final Trigger t : activeTriggers) {
++        for (final Trigger t : byMode) {
+             if (canRunTrigger(t, wt)) {
+                 trigger.add(t);
+             }

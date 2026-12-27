@@ -1,0 +1,8 @@
+Name:Lure of Riches
+ManaCost:3 R R
+Types:Sorcery
+T:Mode$ SpellCast | ValidCard$ Card.Self | TriggerZones$ Stack | Execute$ TrigCopy | TriggerDescription$ When you cast this spell, copy it for each mana from a Treasure spent to cast it. You may choose new targets for the copies.
+SVar:TrigCopy:DB$ CopySpellAbility | Defined$ TriggeredSpellAbility | Amount$ X | MayChooseTarget$ True
+SVar:X:Count$CastTotalManaSpent Treasure
+A:SP$ GainControl | ValidTgts$ Creature.OppCtrl | TgtPrompt$ Select target creature an opponent controls | LoseControl$ EOT | Untap$ True | AddKWs$ Trample & Haste | SpellDescription$ Gain control of target creature an opponent controls until end of turn. Untap it. It gains trample and haste until end of turn.
+Oracle:When you cast this spell, copy it for each mana from a Treasure spent to cast it. You may choose new targets for the copies.\nGain control of target creature an opponent controls until end of turn. Untap it. It gains trample and haste until end of turn.

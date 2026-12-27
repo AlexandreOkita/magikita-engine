@@ -1,0 +1,210 @@
+diff --git a/forge-game/src/main/java/forge/game/GameAction.java b/forge-game/src/main/java/forge/game/GameAction.java
+index 41647bc..4b94a75 100644
+--- a/forge-game/src/main/java/forge/game/GameAction.java
++++ b/forge-game/src/main/java/forge/game/GameAction.java
+@@ -78,6 +78,53 @@ public class GameAction {
+     private final Game game;
+
+     private boolean holdCheckingStaticAbilities = false;
++    private boolean libraryStaticsScanned = false;
++    private final Set<Integer> libraryStaticCardIds = new HashSet<>();
++
++    private void ensureLibraryStaticsScanned() {
++        if (libraryStaticsScanned) {
++            return;
++        }
++        libraryStaticsScanned = true;
++        game.forEachCardInGame(c -> {
++            if (!c.getHiddenStaticAbilities().isEmpty() || !c.getStaticCommandList().isEmpty()) {
++                libraryStaticCardIds.add(c.getId());
++                return true;
++            }
++            for (StaticAbility stAb : c.getStaticAbilities()) {
++                if (stAb.checkMode(StaticAbilityMode.Continuous)) {
++                    if (stAb.isCharacteristicDefining()) {
++                        libraryStaticCardIds.add(c.getId());
++                        break;
++                    }
++                    final String ez = stAb.getParam("EffectZone");
++                    if (ez != null && (ez.contains("Library") || ez.contains("All"))) {
++                        libraryStaticCardIds.add(c.getId());
++                        break;
++                    }
++                }
++            }
++            return true;
++        }, true);
++    }
++
++    private void collectCardStatics(final Card c, final CardCollectionView preList,
++            final FCollection<StaticAbility> staticAbilities, final CardCollection staticList) {
++        final Card co = preList.isEmpty() ? c : preList.get(c);
++        for (StaticAbility stAb : co.getStaticAbilities()) {
++            if (stAb.checkMode(StaticAbilityMode.Continuous) && stAb.zonesCheck()) {
++                staticAbilities.add(stAb);
++            }
++        }
++        if (!co.getStaticCommandList().isEmpty()) {
++            staticList.add(co);
++        }
++        for (StaticAbility stAb : co.getHiddenStaticAbilities()) {
++            if (stAb.checkMode(StaticAbilityMode.Continuous) && stAb.zonesCheck()) {
++                staticAbilities.add(stAb);
++            }
++        }
++    }
+
+     private final static Comparator<StaticAbility> effectOrder = Comparator.comparing(StaticAbility::isCharacteristicDefining).reversed()
+             .thenComparing(StaticAbility::getTimestamp);
+@@ -1119,24 +1166,45 @@ public class GameAction {
+             dependencies = HashBasedTable.create();
+         }
+
+-        game.forEachCardInGame(c -> {
+-            // need to get Card from preList if able
+-            final Card co = preList.get(c);
+-            for (StaticAbility stAb : co.getStaticAbilities()) {
+-                if (stAb.checkMode(StaticAbilityMode.Continuous) && stAb.zonesCheck()) {
+-                    staticAbilities.add(stAb);
++        if (!preList.isEmpty()) {
++            game.forEachCardInGame(c -> {
++                collectCardStatics(c, preList, staticAbilities, staticList);
++                return true;
++            }, true);
++        } else {
++            ensureLibraryStaticsScanned();
++            final boolean checkLib = !libraryStaticCardIds.isEmpty();
++            for (Player player : game.getPlayers()) {
++                for (Card c : player.getZone(ZoneType.Graveyard).getCards()) {
++                    collectCardStatics(c, preList, staticAbilities, staticList);
++                }
++                for (Card c : player.getZone(ZoneType.Hand).getCards()) {
++                    collectCardStatics(c, preList, staticAbilities, staticList);
++                }
++                if (checkLib) {
++                    for (Card c : player.getZone(ZoneType.Library).getCards()) {
++                        if (libraryStaticCardIds.contains(c.getId())) {
++                            collectCardStatics(c, preList, staticAbilities, staticList);
++                        }
++                    }
+                 }
+-            }
+-            if (!co.getStaticCommandList().isEmpty()) {
+-                staticList.add(co);
+-            }
+-            for (StaticAbility stAb : co.getHiddenStaticAbilities()) {
+-                if (stAb.checkMode(StaticAbilityMode.Continuous) && stAb.zonesCheck()) {
+-                    staticAbilities.add(stAb);
++                for (Card c : player.getZone(ZoneType.Battlefield).getCards(false)) {
++                    collectCardStatics(c, preList, staticAbilities, staticList);
++                }
++                for (Card c : player.getZone(ZoneType.Exile).getCards()) {
++                    collectCardStatics(c, preList, staticAbilities, staticList);
++                }
++                for (Card c : player.getCardsIn(ZoneType.PART_OF_COMMAND_ZONE)) {
++                    collectCardStatics(c, preList, staticAbilities, staticList);
++                }
++                for (Card c : player.getInboundTokens()) {
++                    collectCardStatics(c, preList, staticAbilities, staticList);
+                 }
+             }
+-            return true;
+-        }, true);
++            for (Card c : game.getStackZone().getCards()) {
++                collectCardStatics(c, preList, staticAbilities, staticList);
++            }
++        }
+
+         staticAbilities.sort(effectOrder);
+
+@@ -1455,13 +1523,30 @@ public class GameAction {
+                     if (zt == ZoneType.Battlefield || zt == ZoneType.Flashback) {
+                         continue;
+                     }
+-                    for (final Card c : p.getCardsIn(zt).threadSafeIterable()) {
+-                        checkAgain |= stateBasedAction704_5d(c);
+-                        if (zt == ZoneType.Command) {
++                    final CardCollectionView zCards = p.getCardsIn(zt);
++                    if (zCards.isEmpty()) {
++                        continue;
++                    }
++                    if (zt == ZoneType.Command) {
++                        for (final Card c : zCards.threadSafeIterable()) {
++                            checkAgain |= stateBasedAction704_5d(c);
+                             // Dungeon Card won't affect other cards, so don't need to set checkAgain
+                             stateBasedAction_Dungeon(c);
+                             stateBasedAction_Scheme(c);
+                         }
++                    } else {
++                        boolean hasToken = false;
++                        for (int ci = 0, cn = zCards.size(); ci < cn; ci++) {
++                            if (zCards.get(ci).isRealToken()) {
++                                hasToken = true;
++                                break;
++                            }
++                        }
++                        if (hasToken) {
++                            for (final Card c : zCards.threadSafeIterable()) {
++                                checkAgain |= stateBasedAction704_5d(c);
++                            }
++                        }
+                     }
+                 }
+             }
+@@ -1480,12 +1565,24 @@ public class GameAction {
+                     if (c.getNetToughness() <= 0) {
+                         noRegCreats.add(c);
+                         checkAgainCard = true;
+-                    } else if (c.hasKeyword(Keyword.INDESTRUCTIBLE)) {
+-                        //702.12b. A permanent with indestructible can't be destroyed.
+-                        // Such permanents aren't destroyed by lethal damage, and they
+-                        // ignore the state-based action that checks for lethal damage
+-                    } else if (c.hasKeyword("CARDNAME can't be destroyed by lethal damage unless lethal damage dealt by a single source is marked on it.")) {
+-                        if (c.getLethal() <= c.getMaxDamageFromSource() || c.hasBeenDealtDeathtouchDamage()) {
++                    } else if (c.getDamage() > 0 || c.hasBeenDealtDeathtouchDamage()) {
++                        if (c.hasKeyword(Keyword.INDESTRUCTIBLE)) {
++                            //702.12b. A permanent with indestructible can't be destroyed.
++                            // Such permanents aren't destroyed by lethal damage, and they
++                            // ignore the state-based action that checks for lethal damage
++                        } else if (c.hasKeyword("CARDNAME can't be destroyed by lethal damage unless lethal damage dealt by a single source is marked on it.")) {
++                            if (c.getLethal() <= c.getMaxDamageFromSource() || c.hasBeenDealtDeathtouchDamage()) {
++                                if (desCreats == null) {
++                                    desCreats = new CardCollection();
++                                }
++                                desCreats.add(c);
++                                c.setHasBeenDealtDeathtouchDamage(false);
++                                checkAgainCard = true;
++                            }
++                        }
++                        // Rule 704.5g - Destroy due to lethal damage
++                        // Rule 704.5h - Destroy due to deathtouch
++                        else if (c.hasBeenDealtDeathtouchDamage() || c.getLethal() <= c.getDamage()) {
+                             if (desCreats == null) {
+                                 desCreats = new CardCollection();
+                             }
+@@ -1494,16 +1591,6 @@ public class GameAction {
+                             checkAgainCard = true;
+                         }
+                     }
+-                    // Rule 704.5g - Destroy due to lethal damage
+-                    // Rule 704.5h - Destroy due to deathtouch
+-                    else if (c.hasBeenDealtDeathtouchDamage() || (c.getDamage() > 0 && c.getLethal() <= c.getDamage())) {
+-                        if (desCreats == null) {
+-                            desCreats = new CardCollection();
+-                        }
+-                        desCreats.add(c);
+-                        c.setHasBeenDealtDeathtouchDamage(false);
+-                        checkAgainCard = true;
+-                    }
+                 }
+
+                 checkAgainCard |= stateBasedAction_Saga(c, sacrificeList);
+@@ -1516,7 +1603,7 @@ public class GameAction {
+
+                 checkAgainCard |= stateBasedAction704_5r(c);
+
+-                if (c.hasKeyword("The number of loyalty counters on CARDNAME is equal to the number of Beebles you control.")) {
++                if (c.isPlaneswalker() && c.hasKeyword("The number of loyalty counters on CARDNAME is equal to the number of Beebles you control.")) {
+                     int beeble = CardLists.getValidCardCount(game.getCardsIn(ZoneType.Battlefield), "Beeble.YouCtrl", c.getController(), c, null);
+                     int loyal = c.getCounters(CounterEnumType.LOYALTY);
+                     if (loyal < beeble) {

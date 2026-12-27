@@ -1,0 +1,65 @@
+diff --git a/forge-ai/src/main/java/forge/ai/ComputerUtilMana.java b/forge-ai/src/main/java/forge/ai/ComputerUtilMana.java
+--- a/forge-ai/src/main/java/forge/ai/ComputerUtilMana.java
++++ b/forge-ai/src/main/java/forge/ai/ComputerUtilMana.java
+@@ -442,9 +442,14 @@
+     }
+
+     public static String predictMana(SpellAbility saPayment, Player ai, ManaCostShard toPay) {
++        return predictMana(saPayment, ai, toPay, null);
++    }
++
++    private static String predictMana(SpellAbility saPayment, Player ai, ManaCostShard toPay,
++                                      ManaCostBeingPaid payment) {
+         Card hostCard = saPayment.getHostCard();
+
+-        StringBuilder manaProduced = new StringBuilder(predictManaReplacement(saPayment, ai, toPay));
++        StringBuilder manaProduced = new StringBuilder(predictManaReplacement(saPayment, ai, toPay, payment));
+         String originalProduced = manaProduced.toString();
+
+         if (originalProduced.isEmpty()) {
+@@ -513,7 +518,8 @@
+         return produced.startsWith("Combo ") ? StringUtils.repeat("C", " ", ma.amountOfManaGenerated(false)) : produced;
+     }
+
+-    private static String predictManaReplacement(SpellAbility saPayment, Player ai, ManaCostShard toPay) {
++    private static String predictManaReplacement(SpellAbility saPayment, Player ai, ManaCostShard toPay,
++                                                 ManaCostBeingPaid payment) {
+         Card hostCard = saPayment.getHostCard();
+         Game game = hostCard.getGame();
+         String manaProduced = toPay.isSnow() && hostCard.isSnow() ? "S" : GameActionUtil.generatedTotalMana(saPayment);
+@@ -616,9 +622,16 @@
+
+         // then multiply if able
+         if (!replaceAmount.isEmpty()) {
++            // Payment probes discard unused mana. Each copy of the whole
++            // sequence either pays at least one unit or leaves the cost
++            // unchanged, in which case repeating it cannot help. Keep one
++            // complete sequence for color checks on mana triggers. Only
++            // bound the probe, never the full prediction or actual payment.
++            final int limit = payment == null ? Integer.MAX_VALUE : Math.max(1, payment.getConvertedManaCost());
+             int totalAmount = 1;
+             for (SpellAbility saMana : replaceAmount) {
+-                totalAmount *= Integer.parseInt(saMana.getParam("ReplaceAmount"));
++                final int factor = Integer.parseInt(saMana.getParam("ReplaceAmount"));
++                totalAmount = payment == null ? totalAmount * factor : (int) Math.min(limit, (long) totalAmount * factor);
+             }
+             manaProduced = StringUtils.repeat(manaProduced, " ", totalAmount);
+         }
+@@ -828,7 +841,7 @@
+                     }
+                 }
+
+-                String manaProduced = predictMana(saPayment, ai, toPay);
++                String manaProduced = predictMana(saPayment, ai, toPay, cost);
+                 payMultipleMana(cost, manaProduced, ai);
+                 testLifeSpent += getLifeCost(saPayment);
+                 // the mana to activate the ability has to come from the remaining sources
+@@ -1044,7 +1057,7 @@
+
+         // what the cost will look like once the filter has produced its mana
+         final ManaCostBeingPaid remaining = new ManaCostBeingPaid(cost);
+-        payMultipleMana(remaining, predictMana(filter, ai, toPay), ai);
++        payMultipleMana(remaining, predictMana(filter, ai, toPay, remaining), ai);
+
+         final ManaCost toActivate = getManaCostToActivate(filter);
+         final Set<SpellAbility> tried = new HashSet<>();

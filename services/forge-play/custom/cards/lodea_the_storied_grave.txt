@@ -1,0 +1,8 @@
+Name:Lodea, the Storied Grave
+ManaCost:5 B B
+Types:Legendary Creature Whale God
+PT:5/5
+K:Menace
+T:Mode$ Phase | Phase$ Upkeep | ValidPlayer$ Player.Opponent | TriggerZones$ Battlefield | Execute$ TrigReturn | TriggerDescription$ At the beginning of each opponent's upkeep, that player chooses a creature card in their graveyard. Put that card onto the battlefield under your control.
+SVar:TrigReturn:DB$ ChangeZone | DefinedPlayer$ TriggeredPlayer | Chooser$ TriggeredPlayer | Origin$ Graveyard | Destination$ Battlefield | ChangeType$ Creature | ChangeNum$ 1 | Hidden$ True | Mandatory$ True | GainControl$ True
+Oracle:Menace\nAt the beginning of each opponent's upkeep, that player chooses a creature card in their graveyard. Put that card onto the battlefield under your control.

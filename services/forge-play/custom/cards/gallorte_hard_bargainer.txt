@@ -1,0 +1,10 @@
+Name:Gallorte, Hard-Bargainer
+ManaCost:1 R W
+Types:Legendary Creature Seal Rogue
+PT:2/2
+T:Mode$ Phase | Phase$ Main | PhaseCount$ 2 | ValidPlayer$ You | TriggerZones$ Battlefield | Execute$ TrigPutCounter | TriggerDescription$ At the beginning of your second main phase, put a +1/+1 counter on NICKNAME. Then he deals X damage to each opponent, where X is the number of +1/+1 counters on him. Each player creates X Treasure tokens.
+SVar:TrigPutCounter:DB$ PutCounter | Defined$ Self | CounterType$ P1P1 | CounterNum$ 1 | SubAbility$ DBDamage
+SVar:DBDamage:DB$ DealDamage | Defined$ Player.Opponent | NumDmg$ X | SubAbility$ DBTreasure
+SVar:DBTreasure:DB$ Token | TokenScript$ c_a_treasure_sac | TokenOwner$ Player | TokenAmount$ X
+SVar:X:Count$CardCounters.P1P1
+Oracle:At the beginning of your second main phase, put a +1/+1 counter on Gallorte. Then he deals X damage to each opponent, where X is the number of +1/+1 counters on him. Each player creates X Treasure tokens. (They're artifacts with "{T}, Sacrifice this token: Add one mana of any color.")

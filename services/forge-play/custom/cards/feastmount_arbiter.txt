@@ -1,0 +1,12 @@
+Name:Feastmount Arbiter
+ManaCost:3 U R
+Types:Creature Shark Sorcerer
+PT:7/4
+K:Vigilance
+K:Trample
+S:Mode$ Continuous | Affected$ Creature.Shark+Other+YouCtrl | AddKeyword$ Vigilance & Trample | Description$ Other Sharks you control have vigilance and trample.
+S:Mode$ Continuous | Affected$ Creature.Shark+YouCtrl | EffectZone$ Graveyard | AddKeyword$ Vigilance & Trample | CheckSVar$ X | SVarCompare$ GE1 | CheckSecondSVar$ Y | SecondSVarCompare$ GE1 | Description$ As long as this card is in your graveyard and you control an Island and a Mountain, Sharks you control have vigilance and trample.
+SVar:X:Count$Valid Island.YouCtrl
+SVar:Y:Count$Valid Mountain.YouCtrl
+SVar:DiscardMe:1
+Oracle:Vigilance, trample\nOther Sharks you control have vigilance and trample.\nAs long as this card is in your graveyard and you control an Island and a Mountain, Sharks you control have vigilance and trample.

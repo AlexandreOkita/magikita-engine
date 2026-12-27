@@ -1,0 +1,10 @@
+Name:Kraken Sentinel
+ManaCost:4 G U U
+Types:Creature Kraken
+PT:6/4
+K:Vigilance
+K:Trample
+T:Mode$ ChangesZone | Origin$ Any | Destination$ Battlefield | ValidCard$ Card.Self | Execute$ TrigCounters | TriggerDescription$ When this creature enters, distribute three +1/+1 counters among one, two, or three target creatures you control. Target player gains 3 life.
+SVar:TrigCounters:DB$ PutCounter | ValidTgts$ Creature.YouCtrl | TgtPrompt$ Select one, two, or three target creatures you control | CounterType$ P1P1 | CounterNum$ 3 | TargetMin$ 1 | TargetMax$ 3 | DividedAsYouChoose$ 3 | SubAbility$ DBGainLife
+SVar:DBGainLife:DB$ GainLife | ValidTgts$ Player | TgtPrompt$ Select target player to gain 3 life | LifeAmount$ 3
+Oracle:Vigilance, trample\nWhen this creature enters, distribute three +1/+1 counters among one, two, or three target creatures you control. Target player gains 3 life.

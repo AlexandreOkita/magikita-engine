@@ -1,0 +1,16 @@
+Name:Pinneon Negotiators
+ManaCost:2 W
+Types:Creature Seal Advisor
+PT:2/2
+T:Mode$ Phase | Phase$ End of Turn | ValidPlayer$ You | TriggerZones$ Battlefield | Execute$ TrigChoose | TriggerDescription$ At the beginning of your end step, each player may put a +1/+1 counter on an untapped creature they control. If a player does, that creature dives and that player can't attack you or permanents you control until your next turn. (A diving creature can't be blocked until it deals combat damage while attacking.)
+SVar:TrigChoose:DB$ ChooseCard | Defined$ Player | Amount$ 1 | MinAmount$ 0 | Choices$ Creature.untapped | ControlledByPlayer$ Chooser | ChoiceTitle$ You may choose an untapped creature you control to get a +1/+1 counter and dive | AILogic$ OrzhovAdvokist | SubAbility$ DBPutCounter
+SVar:DBPutCounter:DB$ PutCounterAll | Placer$ Controller | ValidCards$ Creature.ChosenCard | CounterType$ P1P1 | CounterNum$ 1 | SubAbility$ DBEachDives
+SVar:DBEachDives:DB$ RepeatEach | DefinedCards$ ChosenCard | RepeatSubAbility$ DBDive | SubAbility$ DBTruce
+SVar:DBDive:DB$ Effect | RememberObjects$ Remembered | ExileOnMoved$ Battlefield | Duration$ Permanent | StaticAbilities$ Diving | Triggers$ Surfaced
+SVar:Diving:Mode$ CantBlockBy | ValidAttacker$ Card.IsRemembered | Description$ This creature dives. (It can't be blocked until it deals combat damage while attacking.)
+SVar:Surfaced:Mode$ DamageDealtOnce | CombatDamage$ True | ValidSource$ Card.IsRemembered+attacking | Execute$ EndDive | Static$ True
+SVar:EndDive:DB$ ChangeZone | Defined$ Self | Origin$ Command | Destination$ Exile
+SVar:DBTruce:DB$ Effect | RememberObjects$ ChosenCardController | StaticAbilities$ STCantAttack | Duration$ UntilYourNextTurn | SubAbility$ DBCleanup
+SVar:STCantAttack:Mode$ CantAttack | ValidCard$ Creature.RememberedPlayerCtrl | Target$ You,Permanent.YouCtrl | Description$ Creatures that player controls can't attack you or permanents you control until your next turn.
+SVar:DBCleanup:DB$ Cleanup | ClearChosenCard$ True
+Oracle:At the beginning of your end step, each player may put a +1/+1 counter on an untapped creature they control. If a player does, that creature dives and that player can't attack you or permanents you control until your next turn. (A diving creature can't be blocked until it deals combat damage while attacking.)

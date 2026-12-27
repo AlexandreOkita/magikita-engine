@@ -1,0 +1,7 @@
+Name:Pelagic Standard
+ManaCost:1 G
+Types:Kindred Artifact Merfolk
+A:AB$ Mana | Cost$ T | Produced$ Any | RestrictValid$ Spell.Merfolk | SpellDescription$ Add one mana of any color. Spend this mana only to cast a Merfolk spell.
+T:Mode$ ChangesZone | Origin$ Any | Destination$ Battlefield | ValidCard$ Creature.Merfolk+YouCtrl | TriggerZones$ Battlefield | Execute$ TrigPutCounter | TriggerDescription$ Whenever a Merfolk creature you control enters, put a +1/+1 counter on target commander you control.
+SVar:TrigPutCounter:DB$ PutCounter | ValidTgts$ Permanent.IsCommander+YouCtrl | TgtPrompt$ Select target commander you control | CounterType$ P1P1 | CounterNum$ 1
+Oracle:{T}: Add one mana of any color. Spend this mana only to cast a Merfolk spell.\nWhenever a Merfolk creature you control enters, put a +1/+1 counter on target commander you control.

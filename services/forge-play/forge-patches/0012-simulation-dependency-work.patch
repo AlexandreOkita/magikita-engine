@@ -1,0 +1,45 @@
+diff --git a/forge-game/src/main/java/forge/util/SimMark.java b/forge-game/src/main/java/forge/util/SimMark.java
+--- a/forge-game/src/main/java/forge/util/SimMark.java
++++ b/forge-game/src/main/java/forge/util/SimMark.java
+@@ -1,5 +1,6 @@
+ package forge.util;
+
++import java.util.function.IntConsumer;
+ import java.util.function.LongConsumer;
+
+ /** Optional bridge hook. Positive depth means the current thread is evaluating
+@@ -25,6 +26,21 @@
+         if (check != null) check.accept(characters);
+     }
+
++    private static final ThreadLocal<IntConsumer> DEPENDENCIES = new ThreadLocal<>();
++
++    /** A rollout can nest inside another. Return the enclosing listener for its finally block. */
++    public static IntConsumer dependencyListener(IntConsumer listener) {
++        IntConsumer previous = DEPENDENCIES.get();
++        if (listener == null) DEPENDENCIES.remove();
++        else DEPENDENCIES.set(listener);
++        return previous;
++    }
++
++    public static void dependencyChecks(int count) {
++        IntConsumer listener = DEPENDENCIES.get();
++        if (listener != null) listener.accept(count);
++    }
++
+     public static boolean active() {
+         return CHECK.get() != null;
+     }
+diff --git a/forge-game/src/main/java/forge/game/GameAction.java b/forge-game/src/main/java/forge/game/GameAction.java
+--- a/forge-game/src/main/java/forge/game/GameAction.java
++++ b/forge-game/src/main/java/forge/game/GameAction.java
+@@ -1395,6 +1395,9 @@
+                 continue;
+             }
+
++            // This row compares the effect with every other effect in the layer.
++            // Report its work before any temporary application of another effect.
++            forge.util.SimMark.dependencyChecks(staticsForLayer.size() - 1);
+             boolean exists = stAb.getHostCard().getStaticAbilities().contains(stAb);
+             boolean compareAffected = false;
+             CardCollectionView affectedHere = affectedPerAbility.get(stAb);

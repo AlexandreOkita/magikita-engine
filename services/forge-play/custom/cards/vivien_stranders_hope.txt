@@ -1,0 +1,12 @@
+Name:Vivien, Stranders' Hope
+ManaCost:4 G G
+Types:Legendary Planeswalker Vivien
+Loyalty:5
+T:Mode$ SpellCast | ValidActivatingPlayer$ Opponent | ActivatorThisTurnCast$ EQ1 | TriggerZones$ Battlefield | Execute$ TrigMill | TriggerDescription$ Whenever an opponent casts their first spell each turn, you mill a card. You may put a creature card milled this way onto the battlefield.
+SVar:TrigMill:DB$ Mill | Defined$ You | NumCards$ 1 | RememberMilled$ True | SubAbility$ DBPut
+SVar:DBPut:DB$ ChangeZone | Hidden$ True | Origin$ Graveyard,Exile | Destination$ Battlefield | ChangeType$ Creature.IsRemembered | ChangeNum$ 1 | SelectPrompt$ You may put a creature card milled this way onto the battlefield | SubAbility$ DBCleanup
+SVar:DBCleanup:DB$ Cleanup | ClearRemembered$ True
+A:AB$ Untap | Cost$ AddCounter<1/LOYALTY> | Planeswalker$ True | ValidTgts$ Creature.YouCtrl | TgtPrompt$ Select up to two target creatures you control | TargetMin$ 0 | TargetMax$ 2 | SubAbility$ DBCounter | SpellDescription$ Untap up to two target creatures you control. Put a +1/+1 counter on each of them.
+SVar:DBCounter:DB$ PutCounter | Defined$ Targeted | CounterType$ P1P1 | CounterNum$ 1
+A:AB$ ChangeZone | Cost$ SubCounter<3/LOYALTY> | Planeswalker$ True | Origin$ Graveyard | Destination$ Hand | ValidTgts$ Permanent.YouOwn | TgtPrompt$ Select up to two target permanent cards in your graveyard | TargetMin$ 0 | TargetMax$ 2 | SpellDescription$ Return up to two target permanent cards from your graveyard to your hand.
+Oracle:Whenever an opponent casts their first spell each turn, you mill a card. You may put a creature card milled this way onto the battlefield.\n[+1]: Untap up to two target creatures you control. Put a +1/+1 counter on each of them.\n[−3]: Return up to two target permanent cards from your graveyard to your hand.

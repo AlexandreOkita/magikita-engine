@@ -1,0 +1,7 @@
+Name:Drown in Ink
+ManaCost:3 B B
+Types:Sorcery
+A:SP$ DestroyAll | ValidCards$ Creature.cmcLTX | SubAbility$ DBGainLife | SpellDescription$ Destroy all creatures with mana value less than X, where X is the greatest mana value among your commanders. You gain X life.
+SVar:DBGainLife:DB$ GainLife | Defined$ You | LifeAmount$ X
+SVar:X:Count$ValidAll Card.IsCommander+YouOwn$GreatestCardManaCost
+Oracle:Destroy all creatures with mana value less than X, where X is the greatest mana value among your commanders. You gain X life.

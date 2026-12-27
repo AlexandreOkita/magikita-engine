@@ -1,0 +1,9 @@
+{
+  "model": "data/models\\step_action_model",
+  "margins": {
+    "att": 0.15,
+    "cast": -0.05,
+    "ot": -0.1
+  },
+  "schema": "rl/training/u2.py u2-v2"
+}

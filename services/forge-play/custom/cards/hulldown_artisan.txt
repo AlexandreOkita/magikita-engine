@@ -1,0 +1,10 @@
+Name:Hulldown Artisan
+ManaCost:1 R
+Types:Creature Seal Artificer
+PT:1/1
+K:Double Strike
+T:Mode$ ChangesZone | Origin$ Any | Destination$ Battlefield | ValidCard$ Card.Self | Execute$ TrigToken | TriggerDescription$ When this creature enters, each player creates a Treasure token.
+SVar:TrigToken:DB$ Token | TokenScript$ c_a_treasure_sac | TokenOwner$ Player
+T:Mode$ SpellCast | ValidActivatingPlayer$ Opponent | ValidSA$ Spell.ManaFromTreasure | TriggerZones$ Battlefield | Execute$ TrigPutCounter | TriggerDescription$ Whenever an opponent casts a spell, if mana from a Treasure was spent to cast it, put a +1/+1 counter on this creature.
+SVar:TrigPutCounter:DB$ PutCounter | Defined$ Self | CounterType$ P1P1 | CounterNum$ 1
+Oracle:Double strike\nWhen this creature enters, each player creates a Treasure token.\nWhenever an opponent casts a spell, if mana from a Treasure was spent to cast it, put a +1/+1 counter on this creature.

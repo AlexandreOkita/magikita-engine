@@ -1,0 +1,12 @@
+Name:Beckoned Monstrosity
+ManaCost:7 U U
+Types:Creature Kraken
+PT:9/9
+S:Mode$ Continuous | AffectedDefined$ Self | Affected$ Card.!dealtDamagetoAny | AddKeyword$ Hexproof | Description$ This creature has hexproof as long as it hasn't dealt damage yet.
+T:Mode$ Attacks | ValidCard$ Card.Self | TriggerZones$ Battlefield | Execute$ TrigCopy | TriggerDescription$ Whenever this creature attacks, create a token that's a copy of another target sea monster you control.
+SVar:TrigCopy:DB$ CopyPermanent | ValidTgts$ Kraken.Other+YouCtrl,Leviathan.Other+YouCtrl,Octopus.Other+YouCtrl,Serpent.Other+YouCtrl,Whale.Other+YouCtrl | TgtPrompt$ Select another target sea monster you control
+A:AB$ Draw | Cost$ 2 Discard<1/CARDNAME> | ActivationZone$ Hand | SorcerySpeed$ True | PrecostDesc$ Flow — | Defined$ You | NumCards$ 1 | RememberDrawn$ True | SubAbility$ DBFlowTrigger | SpellDescription$ Draw a card. When you do, put a +1/+1 counter on target creature you control. Activate only as a sorcery.
+SVar:DBFlowTrigger:DB$ ImmediateTrigger | ConditionDefined$ Remembered | ConditionPresent$ Card | Execute$ TrigFlowCounter | SubAbility$ DBFlowCleanup | TriggerDescription$ When you do, put a +1/+1 counter on target creature you control.
+SVar:TrigFlowCounter:DB$ PutCounter | ValidTgts$ Creature.YouCtrl | TgtPrompt$ Select target creature you control | CounterType$ P1P1 | CounterNum$ 1
+SVar:DBFlowCleanup:DB$ Cleanup | ClearRemembered$ True
+Oracle:This creature has hexproof as long as it hasn't dealt damage yet.\nWhenever this creature attacks, create a token that's a copy of another target sea monster you control. (Krakens, Leviathans, Octopuses, Serpents, and Whales are sea monsters.)\nFlow {2} ({2}, Discard this card: Draw a card. When you do, put a +1/+1 counter on target creature you control. Flow only as a sorcery.)

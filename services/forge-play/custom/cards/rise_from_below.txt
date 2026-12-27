@@ -1,0 +1,6 @@
+Name:Rise from Below
+ManaCost:2 B
+Types:Sorcery
+K:Flashback:6 B
+A:SP$ ChangeZone | Origin$ Graveyard | Destination$ Battlefield | ValidTgts$ Kraken.YouOwn,Leviathan.YouOwn,Octopus.YouOwn,Serpent.YouOwn,Whale.YouOwn | TgtPrompt$ Select target sea monster card in your graveyard | SpellDescription$ Return target sea monster card from your graveyard to the battlefield. (Krakens, Leviathans, Octopuses, Serpents, and Whales are sea monsters.)
+Oracle:Return target sea monster card from your graveyard to the battlefield. (Krakens, Leviathans, Octopuses, Serpents, and Whales are sea monsters.)\nFlashback {6}{B} (You may cast this card from your graveyard for its flashback cost. Then exile it.)
