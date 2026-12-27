@@ -49,7 +49,7 @@ The app also carries, unchanged, its own Java 17 (Eclipse Temurin, https://adopt
 Exception; its notices are in the app's `engine/java/legal`. Its source is the file `OpenJDK17U-jdk-sources_...tar.gz`, published next
 to each download of the app.
 
-The libraries below come from Maven Central, each under its own license, and their sources are in `libraries/`. Not there, because
-nobody publishes them that way: `xmlpull`, four small interfaces in the public domain; the C part of `lz4-java`, at
-https://github.com/yawkat/lz4-java; and `netty-all` and `listenablefuture`, which have no code.
+The libraries below come from Maven Central, each under its own license, and their sources are in `libraries/`; `lz4-java`
+also has its whole repository there, for its part in C. Not there, because nobody publishes them that way: `xmlpull`, four small
+interfaces in the public domain; and `netty-all` and `listenablefuture`, which have no code.
 

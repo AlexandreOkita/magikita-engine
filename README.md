@@ -1,4 +1,4 @@
-# Magikita 0.1.3: source code
+# Magikita 0.2.0: source code
 
 The source of Magikita's rules engine and of its app for hosting games, for the Mac and Windows, under the GNU General Public License, version 3 (`LICENSE`).
 You may use, study, change and share it under that license. It comes with no warranty.
@@ -33,11 +33,11 @@ The packing scripts take the engine from a Docker image, which downloads the sam
 
 Mac (Apple Silicon, with Xcode and `JAVA_HOME` at a JDK 17):
 
-    services/play-relay/mac/build.sh "$PWD/built" 0.1.3
+    services/play-relay/mac/build.sh "$PWD/built" 0.2.0
 
 Windows, from a Mac or Linux (with the .NET SDK, and `WINDOWS_JDK` at a JDK 17 for Windows, unzipped):
 
-    services/play-relay/desktop/build.sh "$PWD/built" 0.1.3
+    services/play-relay/desktop/build.sh "$PWD/built" 0.2.0
 
 A changed app runs like the original one: on the Mac, `build.sh` signs it for the computer that packs it.
 
@@ -49,9 +49,9 @@ The app also carries, unchanged, its own Java 17 (Eclipse Temurin, https://adopt
 Exception; its notices are in the app's `engine/java/legal`. Its source is the file `OpenJDK17U-jdk-sources_...tar.gz`, published next
 to each download of the app.
 
-The libraries below come from Maven Central, each under its own license, and their sources are in `libraries/`. Not there, because
-nobody publishes them that way: `xmlpull`, four small interfaces in the public domain; the C part of `lz4-java`, at
-https://github.com/yawkat/lz4-java; and `netty-all` and `listenablefuture`, which have no code.
+The libraries below come from Maven Central, each under its own license, and their sources are in `libraries/`; `lz4-java`
+also has its whole repository there, for its part in C. Not there, because nobody publishes them that way: `xmlpull`, four small
+interfaces in the public domain; and `netty-all` and `listenablefuture`, which have no code.
 
 - apfloat-1.10.1.jar
 - checker-qual-3.43.0.jar

@@ -34,6 +34,12 @@ docker run --rm --entrypoint bash "$image" -c '
     -Dclassifier=sources -DfailOnMissingClassifierArtifact=false -DoutputDirectory=/tmp/libraries >&2
   tar -cf - -C /tmp/libraries .' | tar -xf - -C "$work/extra/libraries"
 ls "$work/extra/libraries"/netty-common-*-sources.jar >/dev/null
+# Its jar of sources leaves out the part in C, which the app carries compiled.
+lz4="$(ls "$work/lib" | sed -n 's/^lz4-java-\(.*\)\.jar$/\1/p')"
+git -c advice.detachedHead=false clone -q --depth 1 --branch "v$lz4" --recurse-submodules --shallow-submodules https://github.com/yawkat/lz4-java "$work/lz4"
+mkdir "$work/extra/libraries/lz4-java-$lz4"
+tar -cf - --exclude '.git*' -C "$work/lz4" . | tar -xf - -C "$work/extra/libraries/lz4-java-$lz4"
+ls "$work/extra/libraries/lz4-java-$lz4/src/lz4/lib/lz4.c" >/dev/null
 echo "How to build it: README.md, at the root of this package." > "$work/extra/services/forge-play/README.md"
 
 mkdir -p "$out"
