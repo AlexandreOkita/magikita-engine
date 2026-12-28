@@ -290,6 +290,7 @@ public final class MatchSession implements AutoCloseable {
                 guis[i].holding = () -> holdsPriority(seat);
                 guis[i].passingUntil = () -> passingUntil(seat) || lettingGo(seat);
                 guis[i].unseen = () -> unseen;
+                guis[i].searchingHere = () -> searcher == Thread.currentThread();
                 guis[i].shownOnTable = explores::showing;
                 // [PAR 11-27] -Dplay.ponder=true: while this human holds priority, the bots may search their next decisions
                 if (PONDER) channels[i].idle = done -> ponder(seat, human, done);
@@ -472,6 +473,12 @@ public final class MatchSession implements AutoCloseable {
                     }
                     @Override public <T extends forge.game.GameEntity> List<T> chooseEntitiesForEffect(forge.util.collect.FCollectionView<T> options, int min, int max, DelayedReveal reveal,
                             forge.game.spellability.SpellAbility sa, String title, Player targeted, Map<String, Object> params) {
+                        if (sa != null && sa.getApi() == forge.game.ability.ApiType.Proliferate && min == 0 && !options.isEmpty()) {
+                            var input = new ProliferateInput<>(this, min, max, options, sa);
+                            input.setMessage(title);
+                            input.showAndWait();
+                            return new ArrayList<>(input.getSelected());
+                        }
                         showHand(reveal, options, true);
                         return super.chooseEntitiesForEffect(options, min, max, reveal, sa, title, targeted, params);
                     }
@@ -538,6 +545,8 @@ public final class MatchSession implements AutoCloseable {
      * was published before the search: events are not forwarded, nothing is captured and the human GUIs hear nothing.
      */
     private volatile boolean unseen;
+    /** The thread running that search; the others are playing the real game. */
+    private volatile Thread searcher;
     private int unseenDepth;
     private final java.util.concurrent.atomic.AtomicLong unseenSearches = new java.util.concurrent.atomic.AtomicLong(), unseenEvents = new java.util.concurrent.atomic.AtomicLong(), unseenChanged = new java.util.concurrent.atomic.AtomicLong();
     private static final boolean CHECK_UNSEEN = Boolean.getBoolean("deckbench.checkUnseen");
@@ -632,13 +641,14 @@ public final class MatchSession implements AutoCloseable {
         // Taking the lock lets a capture or a concession that is under way finish before the first trial play.
         synchronized (this) {
             if (unseenDepth == 0 && CHECK_UNSEEN) { capture(); before = snapshots.clone(); }
+            if (unseenDepth == 0) searcher = Thread.currentThread();
             unseenDepth++; unseen = true;
         }
         try { return search.get(); }
         finally {
             synchronized (this) {
                 if (--unseenDepth == 0) {
-                    unseen = false; unseenSearches.incrementAndGet();
+                    unseen = false; searcher = null; unseenSearches.incrementAndGet();
                     // Development check: a search that took everything back leaves every seat's view as it was.
                     if (before != null) { capture(); if (!Arrays.equals(before, snapshots)) { unseenChanged.incrementAndGet(); System.out.println("play_unseen_changed " + firstDifference(before, snapshots)); } }
                     notifyAll();

@@ -62,6 +62,35 @@ class TwoHumansPonderTest {
         } finally { MatchSession.setBotAgent(null); }
     }
 
+    /** The search can start before the engine reaches its wait for the answer; skipping that wait passed the person's priority. */
+    @Test @Timeout(120) void theEngineStillWaitsForAnAnswerWhenASearchStartsFirst() throws Exception {
+        var waited = new java.util.concurrent.CompletableFuture<Boolean>();
+        MatchSession.setBotAgent(new BotAgent() {
+            @Override public forge.game.player.PlayerController controller(forge.game.Game game, forge.game.player.Player player, forge.ai.LobbyPlayerAi lobby, Table table) { return null; }
+            @Override public void ponder(forge.game.Game game, int seat, java.util.function.BooleanSupplier stop) {
+                if (waited.isDone()) return;
+                var gui = ((PlayerControllerHuman) new ArrayList<>(game.getRegisteredPlayers()).get(seat).getController()).getGui();
+                var answered = new java.util.concurrent.CountDownLatch(1);
+                var engine = new Thread(() -> { try { gui.awaitInput(answered); } catch (InterruptedException closing) { /* The test is over. */ } });
+                engine.setDaemon(true);
+                engine.start();
+                try { engine.join(500); waited.complete(engine.isAlive()); } catch (InterruptedException closing) { waited.complete(false); }
+                answered.countDown();
+            }
+        });
+        try (var match = table()) {
+            match.start();
+            int requests = 0;
+            long until = System.currentTimeMillis() + 100000;
+            while (System.currentTimeMillis() < until && !waited.isDone()) {
+                assertNotEquals("failed", match.status(), match.failure());
+                for (int seat = 0; seat < 2; seat++) answer(match, seat, requests++);
+                Thread.sleep(5);
+            }
+            assertTrue(waited.getNow(false), "The engine went on without the person's answer");
+        } finally { MatchSession.setBotAgent(null); }
+    }
+
     @Test @Timeout(120) void anAiLeftOnAPersonsSeatGivesItBack() throws Exception {
         try (var match = table()) {
             match.start();

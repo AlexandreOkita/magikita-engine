@@ -29,6 +29,8 @@ public final class HumanGui implements InvocationHandler {
     volatile java.util.function.BooleanSupplier manaUndo = () -> true;
     /** True while a bot searches unseen (MatchSession.unseen): nothing Forge tells or asks this GUI then is real. */
     volatile java.util.function.BooleanSupplier unseen = () -> false;
+    /** True on the thread that runs that search. */
+    volatile java.util.function.BooleanSupplier searchingHere = () -> false;
     final java.util.concurrent.atomic.AtomicLong unseenCalls = new java.util.concurrent.atomic.AtomicLong();
     /** True when the priority now in front of this player is one they asked to stop at; asking uses a one-time stop up. */
     volatile java.util.function.BooleanSupplier holding = () -> false;
@@ -381,7 +383,10 @@ public final class HumanGui implements InvocationHandler {
         return headers.get(Integer.parseInt(ask(prompt, options, 1, 1).get(0)));
     }
     @Override public Object invoke(Object proxy, Method method, Object[] a) throws Throwable {
-        if (unseen.getAsBoolean() && method.getDeclaringClass() != Object.class) {
+        // The engine shows a question and only then waits for its answer. A search can start in between, on the thread that shows
+        // it: that wait is real, and skipping it passed the player's priority and ran the engine beside the search.
+        boolean realWait = method.getName().equals("awaitInput") && !searchingHere.getAsBoolean();
+        if (unseen.getAsBoolean() && !realWait && method.getDeclaringClass() != Object.class) {
             unseenCalls.incrementAndGet();
             Class<?> type = method.getReturnType();
             return !type.isPrimitive() || type == void.class ? null : type == boolean.class ? (Object) false : type == char.class ? (Object) '\0' : type == long.class ? (Object) 0L : type == float.class ? (Object) 0f : type == double.class ? (Object) 0d : type == byte.class ? (Object) (byte) 0 : type == short.class ? (Object) (short) 0 : (Object) 0;
@@ -435,7 +440,7 @@ public final class HumanGui implements InvocationHandler {
                 if (input instanceof forge.gamemodes.match.input.InputSelectEntitiesFromList<?> selection) {
                     for (var entity : selection.getValidChoices()) if (entity instanceof forge.game.player.Player player) {
                         String id = "player:" + player.getId(); players.put(id, player);
-                        options.add(new DecisionChannel.Option(id, player.getName()));
+                        options.add(new DecisionChannel.Option(id, player.getName(), null, null, highlighted.contains(player.getView()) ? Boolean.TRUE : null));
                     }
                 }
                 // Attacks are aimed by selecting a defending player, then the attackers.
