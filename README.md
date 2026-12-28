@@ -7,6 +7,7 @@ You may use, study, change and share it under that license. It comes with no war
   changes, from November and December 2026, are one by one in `services/forge-play/forge-patches`. Parts of Forge that the app does
   not use (its own programs, adventure, quest, music, skins) are left out.
 - `services/forge-play/`: the bridge, which plays Forge's games through the network, with its bots' data and extra cards.
+- `services/forge-play/wasm/`: what compiles Forge and the bridge to WebAssembly, for games in the browser; its README says how to build it.
 - `services/play-relay/mac` and `services/play-relay/desktop`: the panels for the Mac and Windows.
 - `services/play-relay/*.sh`: the scripts that pack them.
 

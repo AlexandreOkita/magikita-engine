@@ -1,0 +1,5 @@
+{
+  "rules": [
+    { "allowed": { "origins": ["https://www.magikita.com.br", "https://magikita.com.br"], "methods": ["GET"] }, "maxAgeSeconds": 86400 }
+  ]
+}

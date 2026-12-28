@@ -92,8 +92,8 @@ public final class MatchSession implements AutoCloseable {
     Game game() { return game; }
     /** Going back to an earlier moment once the table agrees; see Rewinds. */
     private Rewinds rewinds;
-    /** What going back restores besides the game: the table's turn counter, which the engine does not keep. */
-    private record Saved(int tableTurn, int[] regularTurns, int lastTurnOwner) {}
+    /** What going back restores besides the game: the table's turn counter, which the engine does not keep, and the save of that turn. */
+    private record Saved(int tableTurn, int[] regularTurns, int lastTurnOwner, String turnSave) {}
     private volatile String status = "created";
     private volatile String failure;
     private volatile long lastLive;
@@ -180,6 +180,7 @@ public final class MatchSession implements AutoCloseable {
     private volatile int tableTurn;
     private volatile String endReason;
     private Thread engine;
+    private boolean onEngine() { return Threads.current().onEngine(engine); }
     /**
      * What the history keeps of this game: every spell cast and land played by turn and seat, each seat's life at the start of
      * every turn, and the turn each seat was eliminated. Card names only, never player names. Sent once, when the game ends.
@@ -304,7 +305,7 @@ public final class MatchSession implements AutoCloseable {
         game.subscribeToEvents(new Object() {
             // Nothing a bot tries during an unseen search happened: no turn count, clock, sound, pacing, reading time or history.
             @com.google.common.eventbus.Subscribe public void turn(forge.game.event.GameEventTurnBegan event) { if (!unseen) turnBegan(seatOf(event.turnOwner())); }
-            @com.google.common.eventbus.Subscribe public void phase(forge.game.event.GameEventTurnPhase event) { if (!unseen) clockTick(); }
+            @com.google.common.eventbus.Subscribe public void phase(forge.game.event.GameEventTurnPhase event) { if (!unseen) { clockTick(); if (turnBeginning) saveTurn(); } }
             @com.google.common.eventbus.Subscribe public void any(forge.game.event.GameEvent event) {
                 // "You win the game" wins it for the team: see TeamWins.
                 if (event instanceof forge.game.event.GameEventGameOutcome) TeamWins.restore(game);
@@ -317,9 +318,10 @@ public final class MatchSession implements AutoCloseable {
         engine = new Thread(() -> {
             try {
                 status = "running";
-                runStartProcedure();
+                boolean goesOn = resumed != null;
+                if (goesOn) resumeGame(); else runStartProcedure();
                 if (gameSeed != null) forge.util.MyRandom.setRandom(new java.util.Random(gameSeed));      // shuffles and coin flips repeat
-                try { match.startGame(game); }
+                try { if (goesOn) TurnSave.play(game); else match.startGame(game); }
                 catch (RuntimeException broken) { keepPlaying(broken); }
                 if (unseenSearches.get() > 0) System.out.println("play_unseen searches, events kept from the table, GUI calls kept from humans, views changed: " + Arrays.toString(unseenCounts()));
                 // view() reads the status and snapshot under this lock. Publish them together so a
@@ -342,7 +344,7 @@ public final class MatchSession implements AutoCloseable {
             var plan = seats.get(i).plan();
             System.out.println("play_plan seat " + i + ": " + (plan == null ? "none" : plan.describe()));
         }
-        engine.start();
+        Threads.current().start(engine);
     }
     /** The plan of the deck at this seat, or null. */
     public DeckPlan plan(int seat) { return seat >= 0 && seat < seats.size() ? seats.get(seat).plan() : null; }
@@ -564,7 +566,7 @@ public final class MatchSession implements AutoCloseable {
         if (left <= 0) HOLD_N.incrementAndGet(1);
         if (left > 0) {
             HOLD_N.addAndGet(2, left);
-            try { Thread.sleep(left); } catch (InterruptedException closing) { Thread.currentThread().interrupt(); }
+            try { Threads.current().sleep(left); } catch (InterruptedException closing) { Thread.currentThread().interrupt(); }
         }
         System.out.println("HOLDPONDER left_ms=" + Math.max(0, left) + " settled/covered/slept_ms " + HOLD_N);
     }
@@ -587,7 +589,7 @@ public final class MatchSession implements AutoCloseable {
         long t0 = System.currentTimeMillis();
         try {
             synchronized (readLock) {
-                while (deferred == w && status.equals("running") && !readDone(w, System.currentTimeMillis())) readLock.wait(50);
+                while (deferred == w && status.equals("running") && !readDone(w, System.currentTimeMillis())) Threads.current().waitOn(readLock, 50);
             }
         } catch (InterruptedException closing) { Thread.currentThread().interrupt(); }
         long waited = System.currentTimeMillis() - t0;
@@ -700,12 +702,14 @@ public final class MatchSession implements AutoCloseable {
                 return seat >= 0 && seat < seatCount && !playedByBot(seat) && !new ArrayList<>(game.getRegisteredPlayers()).get(seat).hasLost();
             }
             @Override public boolean present(int seat, long now) { return !absent(seat, now, READ_AWAY_MS); }
-            @Override public Object save() { return new Saved(tableTurn, regularTurns.clone(), lastTurnOwner); }
+            @Override public Object save() { return new Saved(tableTurn, regularTurns.clone(), lastTurnOwner, turnSave); }
             @Override public void released() { for (var gui : guis) if (gui != null) gui.passNow(); }
             @Override public void rewound(Rewinds.Point point, int asker) {
                 if (point.saved() instanceof Saved saved) {
                     System.arraycopy(saved.regularTurns(), 0, regularTurns, 0, 4);
                     tableTurn = saved.tableTurn(); lastTurnOwner = saved.lastTurnOwner();
+                    // The last save may be of a turn that never came.
+                    if (turnSaves != null && saved.turnSave() != null) turnSaves.accept(turnSave = saved.turnSave());
                 }
                 // Passing until a moment was set for a game that no longer happened.
                 Arrays.fill(passing, false);
@@ -768,7 +772,7 @@ public final class MatchSession implements AutoCloseable {
         try {
             capture();
             synchronized (readLock) {
-                while (status.equals("running") && !readDone(window, System.currentTimeMillis())) readLock.wait(100);
+                while (status.equals("running") && !readDone(window, System.currentTimeMillis())) Threads.current().waitOn(readLock, 100);
             }
         } catch (InterruptedException closing) { Thread.currentThread().interrupt(); }
         finally {
@@ -871,7 +875,7 @@ public final class MatchSession implements AutoCloseable {
             return;
         }
         // A bot acts in milliseconds. Holding the engine here is what lets a polling browser see the spell on the stack.
-        try { capture(); Thread.sleep(pause); }
+        try { capture(); Threads.current().sleep(pause); }
         catch (RuntimeException raced) { /* The next event or decision captures again. */ }
         catch (InterruptedException closing) { Thread.currentThread().interrupt(); }
     }
@@ -1049,6 +1053,7 @@ public final class MatchSession implements AutoCloseable {
     }
     /** Regulation 1g: only the starting player skips the first draw. Forge skips it only in two-player games. */
     private void turnBegan(int seat) {
+        turnBeginning = turnSaves != null;
         if (seat >= 0) {
             // A player's own turn ends passing until before it, or until someone else's spell: their turn is never passed by.
             for (int own : giant() ? teamSeats(seat) : List.of(seat)) {
@@ -1060,10 +1065,7 @@ public final class MatchSession implements AutoCloseable {
         if (firstTurnOwner < 0) {
             firstTurnOwner = seat;
             startedAt = System.currentTimeMillis();
-            Player first = new ArrayList<>(game.getRegisteredPlayers()).get(seat);
-            var host = first.getCardsIn(ZoneType.Library).getFirst();
-            // Forge already skips it at a table of two, and for the whole starting team in Two-Headed Giant.
-            if (!duel() && !giant()) forge.game.ability.effects.SkipPhaseEffect.createSkipPhaseEffect(new forge.game.spellability.SpellAbility.EmptySa(forge.game.ability.ApiType.SkipPhase, host, first), first, null, null, "Draw");
+            skipFirstDraw(new ArrayList<>(game.getRegisteredPlayers()).get(seat));
         }
         try { lifeAtTurn(seat); } catch (RuntimeException ignored) { /* The history is never worth stopping the game. */ }
         clockTick();
@@ -1073,6 +1075,79 @@ public final class MatchSession implements AutoCloseable {
         }
         lastTurnOwner = seat;
     }
+    private void skipFirstDraw(Player first) {
+        var host = first.getCardsIn(ZoneType.Library).getFirst();
+        // Forge already skips it at a table of two, and for the whole starting team in Two-Headed Giant.
+        if (!duel() && !giant()) forge.game.ability.effects.SkipPhaseEffect.createSkipPhaseEffect(new forge.game.spellability.SpellAbility.EmptySa(forge.game.ability.ApiType.SkipPhase, host, first), first, null, null, "Draw");
+    }
+
+    // ---------- Saves, for a game in the player's own browser ----------
+
+    /** Where the save of each turn goes; null, and nothing is saved, unless a table asked for them before the start. */
+    private java.util.function.Consumer<String> turnSaves;
+    /** A turn began and its first step has not. */
+    private boolean turnBeginning;
+    private String turnSave;
+    private JsonObject resumed;
+    private volatile String refused;
+    /** Why the save given to resume could not be played on, once the match has failed for it. */
+    String refused() { return refused; }
+    void onTurnSave(java.util.function.Consumer<String> sink) { turnSaves = sink; }
+    /** What the table keeps of a game in a save. Times are how long ago. */
+    private record Kept(int tableTurn, int[] regularTurns, int firstTurnOwner, int lastTurnOwner, int[] lostOnTurn, int[] mulligans, long played, long overtime, int[] overtimeTurns, long[] clockLeft,
+        int drawWinner, int startTeam, int startSeat, boolean counterClockwise, JsonArray plays, JsonArray lives) {}
+    private List<List<String>> commanders() { return seats.stream().map(Seat::commanders).toList(); }
+    void saveTurn() {
+        turnBeginning = false;
+        try {
+            var save = TurnSave.write(game);
+            long now = System.currentTimeMillis();
+            eliminations();
+            save.addProperty("turn", tableTurn);
+            save.addProperty("mode", mode.key());
+            save.add("commanders", new Gson().toJsonTree(commanders()));
+            save.add("table", new Gson().toJsonTree(new Kept(tableTurn, regularTurns, firstTurnOwner, lastTurnOwner, lostOnTurn, mulliganCount, now - startedAt, overtimeAt == 0 ? 0 : now - overtimeAt,
+                overtimeTurns.stream().mapToInt(seat -> seat).toArray(), clockLeft, drawWinner, startTeam, startSeat, counterClockwise, plays, lives)));
+            turnSave = save.toString();
+            turnSaves.accept(turnSave);
+        } catch (RuntimeException failed) { incident("save", failed, null, null); }
+    }
+    /** Before the start: the match goes on from this save instead of beginning. TurnSave.Refused when it is not a save of this match. */
+    void resume(String text) {
+        var save = TurnSave.read(text);
+        if (!save.has("mode") || !save.get("mode").getAsString().equals(mode.key()) || !new Gson().toJsonTree(commanders()).equals(save.get("commanders"))) throw new TurnSave.Refused("it is of another match");
+        resumed = save;
+    }
+    void resumeGame() {
+        try {
+            var kept = new Gson().fromJson(resumed.get("table"), Kept.class);
+            counterClockwise = kept.counterClockwise();
+            if (counterClockwise) game.reverseTurnOrder();
+            TurnSave.load(game, resumed);
+            long now = System.currentTimeMillis();
+            tableTurn = kept.tableTurn(); firstTurnOwner = kept.firstTurnOwner(); lastTurnOwner = kept.lastTurnOwner();
+            System.arraycopy(kept.regularTurns(), 0, regularTurns, 0, 4);
+            System.arraycopy(kept.lostOnTurn(), 0, lostOnTurn, 0, 4);
+            System.arraycopy(kept.mulligans(), 0, mulliganCount, 0, 4);
+            System.arraycopy(kept.clockLeft(), 0, clockLeft, 0, 4);
+            startedAt = now - kept.played(); overtimeAt = kept.overtime() == 0 ? 0 : now - kept.overtime();
+            for (int seat : kept.overtimeTurns()) overtimeTurns.add(seat);
+            drawWinner = kept.drawWinner(); startTeam = kept.startTeam(); startSeat = kept.startSeat();
+            directionChosen = true; stage = "done"; firstTurnBegan = true;
+            plays.addAll(kept.plays()); lives.addAll(kept.lives());
+            if (game.getPhaseHandler().getTurn() == 1) skipFirstDraw(game.getPhaseHandler().getPlayerTurn());
+            turnSave = resumed.toString();
+        } catch (RuntimeException unreadable) {
+            refused = unreadable instanceof TurnSave.Refused ? unreadable.getMessage() : new TurnSave.Refused("it could not be loaded (" + unreadable + ")").getMessage();
+            throw unreadable;
+        } finally { resumed = null; }
+        // Loading is heard as life lost, cards moving and players leaving.
+        game.getGameLog().truncateTo(0);
+        synchronized (sounds) { sounds.clear(); }
+        game.getGameLog().add(GameLogEntryType.INFORMATION, "The game goes on from the start of " + game.getPhaseHandler().getPlayerTurn().getName() + "'s turn.");
+        capture();
+    }
+
     /** Regulation 1l. The clock only advances at engine events: a player thinking keeps the current step open. */
     private void clockTick() {
         if (!clockMode.equals("table") || startedAt == 0 || !status.equals("running")) return;
@@ -1370,13 +1445,13 @@ public final class MatchSession implements AutoCloseable {
         // [HOLD 11-27] play.ponder.read: the picture stays frozen under the reading hold; once it is over, the engine thread ends it
         Reading w = deferred;
         if (w != null && status.equals("running")) {
-            if (Thread.currentThread() == engine && readDone(w, System.currentTimeMillis())) finishRead(w);
+            if (onEngine() && readDone(w, System.currentTimeMillis())) finishRead(w);
             return;
         }
         long now = System.currentTimeMillis(), wait = 200 - (now - lastLive);
         if (wait > 0) {
             if (trailingLive.compareAndSet(false, true))
-                java.util.concurrent.CompletableFuture.delayedExecutor(wait, java.util.concurrent.TimeUnit.MILLISECONDS).execute(() -> { trailingLive.set(false); captureLive(); });
+                Threads.current().later(wait, () -> { trailingLive.set(false); captureLive(); });
             return;
         }
         lastLive = now;
@@ -1716,7 +1791,7 @@ public final class MatchSession implements AutoCloseable {
         if (unseen || status.equals("closed")) return;
         // Going back to an earlier moment is under way on the engine thread: a picture taken from another thread now would
         // show the turn of that moment with cards of the later one. The engine thread captures once the game is back.
-        if (rewinds != null && rewinds.restoring() && Thread.currentThread() != engine) return;
+        if (rewinds != null && rewinds.restoring() && !onEngine()) return;
         if (frozen()) return;      // [HOLD 11-27] play.ponder.read
         List<Player> players = new ArrayList<>(game.getRegisteredPlayers());
         var ph = game.getPhaseHandler();
@@ -1839,21 +1914,7 @@ public final class MatchSession implements AutoCloseable {
                 stack.add(s);
             }
             state.add("stack", stack);
-            JsonArray attacks = new JsonArray();
-            if (combat != null) for (Card attacker : combat.getAttackers()) {
-                JsonObject a = new JsonObject();
-                a.addProperty("attacker", attacker.getId());
-                GameEntity defender = combat.getDefenderByAttacker(attacker);
-                if (defender instanceof Player player) a.addProperty("defenderSeat", players.indexOf(player));
-                else if (defender instanceof Card card) {
-                    a.addProperty("defenderCard", card.getId()); a.addProperty("defenderSeat", players.indexOf(card.getController()));
-                }
-                JsonArray blockers = new JsonArray();
-                for (Card blocker : combat.getBlockers(attacker)) blockers.add(blocker.getId());
-                a.add("blockers", blockers);
-                attacks.add(a);
-            }
-            state.add("combat", attacks);
+            state.add("combat", attacks(combat, players));
             state.add("log", log);
             // Public, as the battlefield is: every seat and a spectator see which permanent was struck and by what.
             state.add("hits", new Gson().toJsonTree(hits.list()));
@@ -1889,6 +1950,25 @@ public final class MatchSession implements AutoCloseable {
             }
             snapshots[viewer] = state.toString();
         }
+    }
+    /** Every attack: what it goes for, who blocks it now, and whether it is blocked, which outlasts its blockers (CR 509.1h). */
+    static JsonArray attacks(forge.game.combat.Combat combat, List<Player> players) {
+        JsonArray attacks = new JsonArray();
+        if (combat != null) for (Card attacker : combat.getAttackers()) {
+            JsonObject a = new JsonObject();
+            a.addProperty("attacker", attacker.getId());
+            GameEntity defender = combat.getDefenderByAttacker(attacker);
+            if (defender instanceof Player player) a.addProperty("defenderSeat", players.indexOf(player));
+            else if (defender instanceof Card card) {
+                a.addProperty("defenderCard", card.getId()); a.addProperty("defenderSeat", players.indexOf(card.getController()));
+            }
+            JsonArray blockers = new JsonArray();
+            for (Card blocker : combat.getBlockers(attacker)) blockers.add(blocker.getId());
+            a.add("blockers", blockers);
+            if (combat.isBlocked(attacker)) a.addProperty("blocked", true);
+            attacks.add(a);
+        }
+        return attacks;
     }
     public synchronized JsonObject view(int seat) {
         if (seat == SPECTATOR) return spectatorView();
@@ -2009,7 +2089,7 @@ public final class MatchSession implements AutoCloseable {
     }
     /** A question the table cannot ask fails on the engine thread, which skips the card; anywhere else it stops the game. */
     private void guiFailed(Throwable error) {
-        if (Thread.currentThread() == engine && error instanceof RuntimeException && canSkip()) return;
+        if (onEngine() && error instanceof RuntimeException && canSkip()) return;
         fail(error);
     }
     private boolean canSkip() {

@@ -156,8 +156,8 @@ class TableStreamTest {
         var a = JsonParser.parseString("{\"clock\":{\"stage\":\"round\",\"remainingMs\":1000},\"absent\":[{\"seat\":1,\"remainingMs\":5}],\"turn\":2}").getAsJsonObject();
         var b = JsonParser.parseString("{\"clock\":{\"stage\":\"round\",\"remainingMs\":900},\"absent\":[{\"seat\":1,\"remainingMs\":4}],\"turn\":2}").getAsJsonObject();
         var c = JsonParser.parseString("{\"clock\":{\"stage\":\"overtime\",\"remainingMs\":900},\"absent\":[{\"seat\":1,\"remainingMs\":4}],\"turn\":2}").getAsJsonObject();
-        assertEquals(BridgeServer.changeKey(a), BridgeServer.changeKey(b));
-        assertNotEquals(BridgeServer.changeKey(a), BridgeServer.changeKey(c));
+        assertEquals(TableProtocol.changeKey(a), TableProtocol.changeKey(b));
+        assertNotEquals(TableProtocol.changeKey(a), TableProtocol.changeKey(c));
         assertTrue(a.getAsJsonObject("clock").has("remainingMs"), "The view itself keeps its clock");
     }
 }

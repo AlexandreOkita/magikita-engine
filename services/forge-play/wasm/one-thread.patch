@@ -1,0 +1,181 @@
+diff --git a/forge-ai/src/main/java/forge/ai/AiAttackController.java b/forge-ai/src/main/java/forge/ai/AiAttackController.java
+index 4670f3a..5cd8cf7 100644
+--- a/forge-ai/src/main/java/forge/ai/AiAttackController.java
++++ b/forge-ai/src/main/java/forge/ai/AiAttackController.java
+@@ -893,7 +893,7 @@ public class AiAttackController {
+             // nextTurn is now only used by effect from Oracle en-Vec, which can skip check must attack,
+             // because creatures not chosen can't attack.
+             if (!nextTurn) {
+-                ExecutorService executor = Executors.newFixedThreadPool(
++                ExecutorService executor = forge.util.ThreadUtil.host != null ? com.google.common.util.concurrent.MoreExecutors.newDirectExecutorService() : Executors.newFixedThreadPool(
+                     Runtime.getRuntime().availableProcessors(), r -> {
+                         Thread t = Executors.defaultThreadFactory().newThread(r);
+                         t.setDaemon(true);
+diff --git a/forge-ai/src/main/java/forge/ai/AiController.java b/forge-ai/src/main/java/forge/ai/AiController.java
+index 0fd6cee..5a8882d 100644
+--- a/forge-ai/src/main/java/forge/ai/AiController.java
++++ b/forge-ai/src/main/java/forge/ai/AiController.java
+@@ -2924,7 +2924,11 @@ public class AiController {
+         });
+         Thread t = new Thread(future, "Game AI Eval");
+         t.setDaemon(true);
+-        t.start();
++        if (forge.util.ThreadUtil.host != null) {
++            future.run(); // it still stops at the shared deadline above
++        } else {
++            t.start();
++        }
+         try {
+             // wait only for what is left of the shared deadline (not a fresh full timeout per call)
+             return future.get(Math.max(0, deadlineNanos - System.nanoTime()), TimeUnit.NANOSECONDS);
+diff --git a/forge-core/src/main/java/forge/CardStorageReader.java b/forge-core/src/main/java/forge/CardStorageReader.java
+index 99706423..35736dd1 100644
+--- a/forge-core/src/main/java/forge/CardStorageReader.java
++++ b/forge-core/src/main/java/forge/CardStorageReader.java
+@@ -73,6 +73,7 @@ public class CardStorageReader {
+     private transient ZipFile zip;
+     private final transient NavigableMap<String, ZipEntry> zipEntriesByCardName;
+     private final transient NavigableMap<String, File> cardFilesByCardName;
++    private final transient NavigableMap<String, Packed> packedByCardName;
+     private final transient Charset charset;
+ 
+     private final boolean loadCardsLazily;
+@@ -106,6 +107,10 @@ public class CardStorageReader {
+ 
+         this.charset = Charset.forName(CardStorageReader.DEFAULT_CHARSET_NAME);
+ 
++        final File pack = new File(cardsfolder, "scripts.pack");
++        packedByCardName = !loadCardsLazily || !pack.exists() ? Collections.emptyNavigableMap()
++                : buildCardNameIndex(readPack(pack), this::loadCard);
++
+         if (loadCardsLazily) {
+             zipEntriesByCardName = zip == null ? Collections.emptyNavigableMap()
+                     : buildCardNameIndex(getZipEntries(), this::loadCard);
+@@ -116,6 +121,52 @@ public class CardStorageReader {
+         }
+     } // CardReader()
+ 
++    /**
++     * Every script in one file: length of the name, name, size and script, over and over. A browser keeps its files in memory,
++     * where each one takes 8 KB or more, and there are over 30,000 scripts of less than 1 KB.
++     */
++    private record Packed(File pack, String name, int from, int size) {
++        String script(final Charset charset) throws IOException {
++            try (InputStream scripts = java.nio.file.Files.newInputStream(pack.toPath())) {
++                scripts.skipNBytes(from);
++                return new String(scripts.readNBytes(size), charset);
++            }
++        }
++    }
++
++    private List<Packed> readPack(final File pack) {
++        final List<Packed> scripts = new ArrayList<>();
++        try {
++            final var bytes = java.nio.ByteBuffer.wrap(java.nio.file.Files.readAllBytes(pack.toPath())).order(java.nio.ByteOrder.LITTLE_ENDIAN);
++            while (bytes.hasRemaining()) {
++                final byte[] name = new byte[bytes.getInt()];
++                bytes.get(name);
++                final int size = bytes.getInt();
++                final Packed script = new Packed(pack, new String(name, charset), bytes.position(), size);
++                bytes.position(bytes.position() + size);
++                // The same choice as collectCardFiles.
++                if (script.name().endsWith(CARD_FILE_DOT_EXTENSION)
++                        && (!script.name().startsWith(UPCOMING + "/") || BuildInfo.isDevelopmentVersion())) {
++                    scripts.add(script);
++                }
++            }
++        } catch (final IOException ex) {
++            throw new UncheckedIOException(ex);
++        }
++        return scripts;
++    }
++
++    protected final CardRules loadCard(final CardRules.Reader reader, final Packed script) {
++        try {
++            reader.reset();
++            final CardRules rules = reader.readCard(FileUtil.readAllLines(new StringReader(script.script(charset)), true), Files.getNameWithoutExtension(script.name()));
++            rules.setPath(new File(cardsfolder, script.name()).getPath());
++            return rules;
++        } catch (final IOException ex) {
++            throw new UncheckedIOException(ex);
++        }
++    }
++
+     boolean isLoadingCardsLazily() {
+         return loadCardsLazily;
+     }
+@@ -189,6 +240,10 @@ public class CardStorageReader {
+         if (file != null) {
+             return loadCard(rulesReader, file);
+         }
++        final Packed script = packedByCardName.get(transformedName);
++        if (script != null) {
++            return loadCard(rulesReader, script);
++        }
+         return null;
+     }
+ 
+diff --git a/forge-core/src/main/java/forge/util/ThreadUtil.java b/forge-core/src/main/java/forge/util/ThreadUtil.java
+index e06359e..7174d00 100644
+--- a/forge-core/src/main/java/forge/util/ThreadUtil.java
++++ b/forge-core/src/main/java/forge/util/ThreadUtil.java
+@@ -3,6 +3,14 @@ package forge.util;
+ import java.util.concurrent.*;
+ 
+ public class ThreadUtil {
++    /** Where there is only one thread (a browser): takes the work the pools below would. */
++    public interface Host {
++        boolean onGameThread();
++        void game(Runnable task);
++        void later(long milliseconds, Runnable task);
++    }
++    public static volatile Host host;
++
+     static {
+         System.out.printf("(ThreadUtil first call): Running with priority %d%n", Thread.currentThread().getPriority());
+     }
+@@ -41,14 +49,25 @@ public class ThreadUtil {
+     }
+ 
+     public static void invokeInGameThread(Runnable toRun) {
++        if (host != null) {
++            host.game(toRun);
++            return;
++        }
+         getGameThreadPool().execute(toRun);
+     }
+ 
+     public static ScheduledFuture<?> delay(int milliseconds, Runnable inputUpdater) {
++        if (host != null) {
++            host.later(milliseconds, inputUpdater);
++            return null;
++        }
+         return getScheduledPool().schedule(inputUpdater, milliseconds, TimeUnit.MILLISECONDS);
+     }
+ 
+     public static boolean isGameThread() {
++        if (host != null) {
++            return host.onGameThread();
++        }
+         return Thread.currentThread().getName().startsWith("Game");
+     }
+ 
+diff --git a/forge-game/src/main/java/forge/game/undo/GameMemento.java b/forge-game/src/main/java/forge/game/undo/GameMemento.java
+index f25350f..8c266e0 100644
+--- a/forge-game/src/main/java/forge/game/undo/GameMemento.java
++++ b/forge-game/src/main/java/forge/game/undo/GameMemento.java
+@@ -515,12 +515,8 @@ public final class GameMemento {
+             int ri = 0, pi = 0, fri = 0;
+             for (int i = 0; i < fields.length; i++) {
+                 final Field f = fields[i];
+-                VarHandle vh = null;
+-                try {
+-                    vh = MethodHandles.privateLookupIn(f.getDeclaringClass(), LOOKUP).unreflectVarHandle(f);
+-                } catch (Throwable ignored) {
+-                    vh = null;
+-                }
++                // WebAssembly has no compare-and-set for float and double fields: use the plain fields, as without access.
++                final VarHandle vh = null;
+                 if (stored[i]) {
+                     if (pk[i] == P_REF) {
+                         storedRefFields[ri] = f;

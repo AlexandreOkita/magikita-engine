@@ -23,6 +23,9 @@ ignored isolated checkout by `scripts/forge-play-prepare.ts`. Preserve original
 copyright notices. Any Forge-derived adapter distributed here must carry the
 applicable GPL license and modification notices.
 
+The browser's engine (`wasm/`) is this same Forge and bridge, compiled to WebAssembly. The source of the deployed
+versions is released at https://github.com/AlexandreOkita/magikita-engine.
+
 Before shipping a JAR/container, bundle the exact corresponding source,
 adapter sources, build/install scripts, this notice and LICENSE.
 Provide source access alongside binaries, without additional restrictions.

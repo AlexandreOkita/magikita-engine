@@ -57,30 +57,30 @@ public final class DecisionChannel implements AutoCloseable {
         String id;
         gate();      // [HOLD 11-27]
         if (!wanted.getAsBoolean()) throw new Withdrawn();
-        var asking = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> { var t = new Thread(r, "decision-watch"); t.setDaemon(true); return t; });
-        try {
-            synchronized (this) {
-                if (closed) throw new CancellationException("Match closed");
-                makeRoom();
-                if (current != null) throw new IllegalStateException("Overlapping engine decisions");
-                if (min < 0 || max < min || max > options.size()) throw new IllegalArgumentException("Invalid choice bounds");
-                if (options.stream().map(Option::id).distinct().count() != options.size()) throw new IllegalArgumentException("Duplicate options");
-                current = new Decision(UUID.randomUUID().toString(), ++version, prompt, min, max, List.copyOf(options), entryTargets, trigger);
-                currentWanted = wanted;
-                id = current.id();
-                waiting = answer = new CompletableFuture<>();
-            }
-            asking.scheduleWithFixedDelay(() -> { if (!wanted.getAsBoolean()) withdraw(id); }, 50, 50, java.util.concurrent.TimeUnit.MILLISECONDS);
+        synchronized (this) {
+            if (closed) throw new CancellationException("Match closed");
+            makeRoom();
+            if (current != null) throw new IllegalStateException("Overlapping engine decisions");
+            if (min < 0 || max < min || max > options.size()) throw new IllegalArgumentException("Invalid choice bounds");
+            if (options.stream().map(Option::id).distinct().count() != options.size()) throw new IllegalArgumentException("Duplicate options");
+            current = new Decision(UUID.randomUUID().toString(), ++version, prompt, min, max, List.copyOf(options), entryTargets, trigger);
+            currentWanted = wanted;
+            id = current.id();
+            waiting = answer = new CompletableFuture<>();
+        }
+        try (var watch = Threads.current().every(50, "decision-watch", () -> { if (!wanted.getAsBoolean()) withdraw(id); })) {
             // [PAR 11-27] -Dplay.ponder: the time this player takes may be used by a bot search; it stops as soon as the answer is in
             var idleUse = idle;
             if (idleUse != null) {
                 try { idleUse.accept(waiting::isDone); }
                 catch (RuntimeException | Error ignored) { /* Pondering is never worth a player's prompt. */ }
             }
-            try { return waiting.get(); }
-            catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new CancellationException("Interrupted"); }
-            catch (ExecutionException e) { throw e.getCause() instanceof Withdrawn withdrawn ? withdrawn : new CancellationException("Match closed"); }
-        } finally { asking.shutdownNow(); }
+            return Threads.current().result(waiting);
+        }
+        catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new CancellationException("Interrupted"); }
+        catch (ExecutionException e) { throw e.getCause() instanceof Withdrawn withdrawn ? withdrawn : new CancellationException("Match closed"); }
+        // Newer versions of Java wrap the cancellation in another one.
+        catch (CancellationException e) { throw e.getCause() instanceof Withdrawn withdrawn ? withdrawn : e; }
     }
     private synchronized void withdraw(String id) {
         if (current == null || !current.id().equals(id)) return;
@@ -101,7 +101,7 @@ public final class DecisionChannel implements AutoCloseable {
             if (currentWanted != null && !currentWanted.getAsBoolean()) { withdraw(current.id()); return; }
             long left = until - System.currentTimeMillis();
             if (left <= 0) return;
-            try { wait(Math.min(left, 20)); }
+            try { Threads.current().waitOn(this, Math.min(left, 20)); }
             catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new CancellationException("Interrupted"); }
         }
     }
@@ -117,7 +117,7 @@ public final class DecisionChannel implements AutoCloseable {
             current = new Decision(UUID.randomUUID().toString(), ++version, prompt, min, max, List.copyOf(options), null, null);
             waiting = answer = new CompletableFuture<>();
         }
-        try { return waiting.get(); }
+        try { return Threads.current().result(waiting); }
         catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new CancellationException("Interrupted"); }
         catch (ExecutionException e) { throw new CancellationException("Match closed"); }
     }

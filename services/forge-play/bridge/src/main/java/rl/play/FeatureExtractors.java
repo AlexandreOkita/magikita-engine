@@ -2951,12 +2951,20 @@ final class ObsEncoder {
                 }
                 s = b.toString();
             }
-            java.util.zip.CRC32 c = new java.util.zip.CRC32();
-            c.update(s.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            return c.getValue();
+            return crc32(s.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         } catch (RuntimeException e) {
             return 0L;
         }
+    }
+
+    /** java.util.zip.CRC32's value: that class is native code, which the WebAssembly engine does not have. */
+    static long crc32(byte[] bytes) {
+        int c = -1;
+        for (byte b : bytes) {
+            c ^= b & 0xff;
+            for (int i = 0; i < 8; i++) { c = (c >>> 1) ^ (0xEDB88320 & -(c & 1)); }
+        }
+        return ~c & 0xffffffffL;
     }
 
     public static String name(Card c) {

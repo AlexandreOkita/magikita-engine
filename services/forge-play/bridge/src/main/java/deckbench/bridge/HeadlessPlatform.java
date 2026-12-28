@@ -6,13 +6,14 @@ import forge.gui.interfaces.IGuiBase;
 import forge.model.FModel;
 import forge.localinstance.properties.ForgePreferences.FPref;
 import java.lang.reflect.Proxy;
-import javax.swing.SwingUtilities;
 
 /** Reuses Forge's EDT contract without creating windows or silently answering dialogs. */
 public final class HeadlessPlatform {
     private static boolean initialized;
-    public static synchronized void initialize(String assets) {
+    public static synchronized void initialize(String assets) { initialize(assets, new ServerThreads()); }
+    static synchronized void initialize(String assets, Threads threads) {
         if (initialized) return;
+        Threads.use(threads);
         System.setProperty("java.awt.headless", "true");
         GuiBase.setInterface((IGuiBase) Proxy.newProxyInstance(IGuiBase.class.getClassLoader(), new Class<?>[]{IGuiBase.class}, (proxy, method, args) -> {
             return switch (method.getName()) {
@@ -20,13 +21,9 @@ public final class HeadlessPlatform {
                 case "isLibgdxPort", "hasNetGame", "isSupportedAudioFormat" -> false;
                 case "getCurrentVersion" -> "DeckBench development bridge";
                 case "getAssetsDir" -> assets.endsWith("/") ? assets : assets + "/";
-                case "isGuiThread" -> SwingUtilities.isEventDispatchThread();
-                case "invokeInEdtLater" -> { SwingUtilities.invokeLater((Runnable) args[0]); yield null; }
-                case "invokeInEdtNow", "invokeInEdtAndWait" -> {
-                    if (SwingUtilities.isEventDispatchThread()) ((Runnable) args[0]).run();
-                    else SwingUtilities.invokeAndWait((Runnable) args[0]);
-                    yield null;
-                }
+                case "isGuiThread" -> Threads.current().onUi();
+                case "invokeInEdtLater" -> { Threads.current().ui((Runnable) args[0]); yield null; }
+                case "invokeInEdtNow", "invokeInEdtAndWait" -> { Threads.current().uiAndWait((Runnable) args[0]); yield null; }
                 case "getAvatarCount", "getSleevesCount" -> 1;
                 case "encodeSymbols" -> args[0];
                 case "showBugReportDialog" -> { System.err.println("Forge error: " + args[0] + "\n" + args[1]); yield null; }

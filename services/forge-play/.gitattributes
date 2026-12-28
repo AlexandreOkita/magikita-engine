@@ -1,0 +1,3 @@
+forge-patches/** text eol=lf
+bridge/data/models/mulligan_cmd_value.txt linguist-generated=true
+bridge/data/models/delta_ranker.json linguist-generated=true

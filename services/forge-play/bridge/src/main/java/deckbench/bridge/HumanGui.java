@@ -393,10 +393,13 @@ public final class HumanGui implements InvocationHandler {
         catch (Throwable error) { fail.accept(error); throw error; }
     }
     private void prompt(forge.gamemodes.match.input.Input input, String message) {
+                int latest = prompts;
                 // Forge may update buttons AFTER showPromptMessage; publish only after that EDT task finishes.
-                javax.swing.SwingUtilities.invokeLater(() -> {
+                Threads.current().ui(() -> {
                 try {
                 if (controller.getInputQueue().getInput() != input) return;
+                // When this thread lags, Forge shows a new input twice: the older prompt would come up after the first tap, with the full cost.
+                if (prompts != latest) return;
                 List<CardView> revealed = revealing;
                 if (input instanceof forge.gamemodes.match.input.InputConfirm && revealed != null && okEnabled) {
                     revealing = null;
@@ -525,7 +528,7 @@ public final class HumanGui implements InvocationHandler {
                 askAgainIfIgnored(input, message, before, 0);
                 } catch (ConcurrentModificationException raced) {
                     // Reading what a card can do races the engine thread while a mana ability resolves: look again shortly.
-                    if (raceRetries++ < 40) java.util.concurrent.CompletableFuture.delayedExecutor(25, java.util.concurrent.TimeUnit.MILLISECONDS).execute(() -> prompt(input, message));
+                    if (raceRetries++ < 40) Threads.current().later(25, () -> prompt(input, message));
                     else fail.accept(raced);
                 } catch (Throwable error) {
                     // A question the table cannot show yet is cancelled, as the player could have done, when Forge allows it;
@@ -713,7 +716,7 @@ public final class HumanGui implements InvocationHandler {
         // A priority the player is being asked about holds Forge's UI thread until answered: marking it withdraws that
         // question, which then passes; a priority nobody asks about yet passes from the task below.
         passAt = input;
-        javax.swing.SwingUtilities.invokeLater(() -> {
+        Threads.current().ui(() -> {
             try { passFrom(input); }
             catch (RuntimeException raced) { System.err.println("Pass now skipped: " + raced); }
         });
@@ -744,17 +747,15 @@ public final class HumanGui implements InvocationHandler {
         stackShown = now;
         showing = input;
         capture.run();
-        var later = new javax.swing.Timer(STACK_SHOW_MS, event -> {
+        Threads.current().later(STACK_SHOW_MS, () -> Threads.current().ui(() -> {
             showing = null;
             try { if (controller.getInputQueue().getInput() == input && okEnabled) controller.selectButtonOk(); }
             catch (RuntimeException raced) { System.err.println("Auto-pass after showing the stack skipped: " + raced); }
-        });
-        later.setRepeats(false);
-        later.start();
+        }));
     }
     /** Auto-pass just turned on: a priority already in front of the player passes if there is nothing to do. */
     void autoPassNow() {
-        javax.swing.SwingUtilities.invokeLater(() -> {
+        Threads.current().ui(() -> {
             try {
                 var input = controller.getInputQueue().getInput();
                 if (!(input instanceof forge.gamemodes.match.input.InputPassPriority) || input == heldInput || !okEnabled || !autoPassing.getAsBoolean()) return;
@@ -786,7 +787,7 @@ public final class HumanGui implements InvocationHandler {
      * look from another thread between the two asked the old question again (two "Pay Mana {2}{R}" for one land).
      */
     private void askAgainIfIgnored(forge.gamemodes.match.input.Input input, String message, int before, int checks) {
-        java.util.concurrent.CompletableFuture.delayedExecutor(50, java.util.concurrent.TimeUnit.MILLISECONDS).execute(() -> javax.swing.SwingUtilities.invokeLater(() -> {
+        Threads.current().later(50, () -> Threads.current().ui(() -> {
             if (prompts != before || controller.getInputQueue().getInput() != input) return;
             if (checks < 2 || checks < 200 && paying(input)) askAgainIfIgnored(input, message, before, checks + 1);
             else prompt(input, message);
@@ -829,7 +830,7 @@ public final class HumanGui implements InvocationHandler {
         return field.get(input);
     }
     private static final Set<String> LISTENED = Set.of("updateCards", "updateZones", "updateManaPool", "updateLives",
-        "updatePhase", "updateTurn", "updateStack", "showRevealedCards", "hideRevealedCards");
+        "updatePhase", "updateTurn", "updateStack", "showRevealedCards", "hideRevealedCards", "awaitInput");
     private void announceRevealed(String message, List<CardView> revealed) {
         var viewer = controller.getPlayer().getView();
         var shown = new ArrayList<String>();
@@ -849,6 +850,8 @@ public final class HumanGui implements InvocationHandler {
             case "getGameView": return controller.getGame().getView();
             case "isUiSetToSkipPhase": return !stopped.test((PhaseType)a[1]);
             case "isNetGame": case "isGamePaused": return false;
+            // The engine waits here for the prompts its player is answering.
+            case "awaitInput": Threads.current().await((java.util.concurrent.CountDownLatch)a[0]); return null;
             case "isSelecting": return !selectables.isEmpty();
             case "updateButtons":
                 ok = (String)a[1]; cancel = (String)a[2]; okEnabled = (boolean)a[3]; cancelEnabled = (boolean)a[4]; return null;

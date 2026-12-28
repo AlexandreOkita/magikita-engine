@@ -1,0 +1,6 @@
+bridge/target
+bench
+forge-patches/tests
+bridge/g[0-9]*/game.log
+bridge/data/play/last_game.log
+wasm/out

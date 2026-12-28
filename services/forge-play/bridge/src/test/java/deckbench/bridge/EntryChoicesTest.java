@@ -404,6 +404,12 @@ class EntryChoicesTest {
         assertEquals(3, payments.size(), "Three lands, three questions: " + payments);
         assertEquals(3, new HashSet<>(payments).size(), "No question repeats: " + payments);
     }
+    /** On a busy server the prompt thread falls behind the game, and Forge shows a new payment twice: it is still asked once. */
+    @Test @Timeout(150) void aSlowPromptThreadDoesNotRepeatTheCost() throws Exception {
+        var slow = new javax.swing.Timer(1, event -> { try { Thread.sleep(20); } catch (InterruptedException e) { Thread.currentThread().interrupt(); } });
+        slow.start();
+        try { eachLandPaysOneManaAndAsksForTheRest(); } finally { slow.stop(); }
+    }
     private List<String> castGrayOgre(java.util.function.Function<DecisionChannel.Decision, String> pay) throws Exception {
         var payments = new ArrayList<String>();
         boolean[] cast = {false};

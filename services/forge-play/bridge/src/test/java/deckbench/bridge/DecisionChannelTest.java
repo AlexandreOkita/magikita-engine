@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package deckbench.bridge;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import java.util.*;
 import java.util.concurrent.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class DecisionChannelTest {
+    @BeforeAll static void threads() { Threads.use(new ServerThreads()); }
     static DecisionChannel.Decision await(DecisionChannel channel) throws Exception {
         long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         while (channel.pending() == null && System.nanoTime() < until) Thread.sleep(5);

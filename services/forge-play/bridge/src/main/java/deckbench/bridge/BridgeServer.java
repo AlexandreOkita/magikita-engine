@@ -104,6 +104,7 @@ public final class BridgeServer implements AutoCloseable {
         panel.game(running ? playing.players() : 0, running ? playing.turn() : 0);
     }
     public int port() { return server.getAddress().getPort(); }
+    private static final java.util.regex.Pattern SEAT_ACTION = java.util.regex.Pattern.compile("/([a-z]+)/([0-3])");
     private void handle(HttpExchange exchange) {
         try {
             String route = exchange.getRequestURI().getPath();
@@ -122,20 +123,12 @@ public final class BridgeServer implements AutoCloseable {
             String requestedMatch = exchange.getRequestHeaders().getFirst("X-Match-Id");
             if (requestedMatch == null || !requestedMatch.matches("[a-f0-9-]{36}")) throw new IllegalArgumentException("Match binding required");
             if (path.equals("/session") && method.equals("POST")) {
-                // The site sends { seats, clock, bots }; a bare list of seats is a game with the table clock, as before rooms chose one.
-                // bots is "forge" when the admin turned the lab bot off; anything else keeps the bridge's own agent.
-                var start = JsonParser.parseString(body(exchange, 1 << 20));
-                var seats = gson.fromJson(start.isJsonArray() ? start : start.getAsJsonObject().get("seats"), MatchSession.Seat[].class);
-                var clock = start.isJsonObject() && start.getAsJsonObject().has("clock") ? gson.fromJson(start.getAsJsonObject().get("clock"), MatchSession.Clock.class) : MatchSession.Clock.TABLE;
-                boolean forgeAi = start.isJsonObject() && start.getAsJsonObject().has("bots") && "forge".equals(start.getAsJsonObject().get("bots").getAsString());
-                // mode is what the table plays (MatchSession.Mode); a site that sends none plays Commander.
-                var kind = start.isJsonObject() ? start.getAsJsonObject().get("mode") : null;
-                var mode = MatchSession.Mode.of(kind == null || kind.isJsonNull() ? null : kind.getAsString());
+                String start = body(exchange, 1 << 20);
                 synchronized (this) {
                     if (session != null) {
                         if (!requestedMatch.equals(matchId)) throw new IllegalStateException("One match at a time; close it before another");
                     } else {
-                        session = new MatchSession(Arrays.asList(seats), clock, forgeAi, mode); matchId = requestedMatch; hadSession = true; endedAt = 0;
+                        session = TableProtocol.open(start); matchId = requestedMatch; hadSession = true; endedAt = 0;
                         session.onIncident(incident -> reporter.report(requestedMatch, incident));
                         session.onResult(json -> reporter.reportResult(requestedMatch, json));
                         session.setAbsentLimit(limits.absentMs()); session.setInactiveLimit(limits.inactiveMs()); session.setBotPace(limits.botPaceMs()); session.setReadTime(limits.readMs()); session.start();
@@ -164,65 +157,10 @@ public final class BridgeServer implements AutoCloseable {
                 if (current == null) throw new IllegalStateException("No session");
                 send(exchange, 200, current.view(MatchSession.SPECTATOR).toString()); return;
             }
-            if (path.matches("/decisions/[0-3]") && method.equals("POST")) {
+            var asked = SEAT_ACTION.matcher(path);
+            if (method.equals("POST") && asked.matches() && TableProtocol.ACTIONS.contains(asked.group(1))) {
                 if (current == null) throw new IllegalStateException("No session");
-                current.channel(Integer.parseInt(path.substring(11))).submit(gson.fromJson(body(exchange), DecisionChannel.Reply.class));
-                current.acted();
-                send(exchange, 200, "{\"accepted\":true}"); return;
-            }
-            if (path.matches("/concede/[0-3]") && method.equals("POST")) {
-                if (current == null) throw new IllegalStateException("No session");
-                current.concede(Integer.parseInt(path.substring(9)));
-                current.acted();
-                send(exchange, 200, "{\"accepted\":true}"); return;
-            }
-            if (path.matches("/leave/[0-3]") && method.equals("POST")) {
-                if (current == null) throw new IllegalStateException("No session");
-                current.leave(Integer.parseInt(path.substring(7)));
-                send(exchange, 200, "{\"accepted\":true}"); return;
-            }
-            if (path.matches("/takeback/[0-3]") && method.equals("POST")) {
-                if (current == null) throw new IllegalStateException("No session");
-                current.takeBack(Integer.parseInt(path.substring(10)));
-                current.acted();
-                send(exchange, 200, "{\"accepted\":true}"); return;
-            }
-            if (path.matches("/pass/[0-3]") && method.equals("POST")) {
-                if (current == null) throw new IllegalStateException("No session");
-                current.setPassing(Integer.parseInt(path.substring(6)), JsonParser.parseString(body(exchange)).getAsJsonObject().get("on").getAsBoolean());
-                current.acted();
-                send(exchange, 200, "{\"accepted\":true}"); return;
-            }
-            if (path.matches("/autopass/[0-3]") && method.equals("POST")) {
-                if (current == null) throw new IllegalStateException("No session");
-                current.setAutoPass(Integer.parseInt(path.substring(10)), JsonParser.parseString(body(exchange)).getAsJsonObject().get("on").getAsBoolean());
-                current.acted();
-                send(exchange, 200, "{\"accepted\":true}"); return;
-            }
-            if (path.matches("/read/[0-3]") && method.equals("POST")) {
-                if (current == null) throw new IllegalStateException("No session");
-                var read = JsonParser.parseString(body(exchange)).getAsJsonObject();
-                current.read(Integer.parseInt(path.substring(6)), read.get("item").getAsInt(), read.get("action").getAsString());
-                current.acted();
-                send(exchange, 200, "{\"accepted\":true}"); return;
-            }
-            if (path.matches("/rewind/[0-3]") && method.equals("POST")) {
-                if (current == null) throw new IllegalStateException("No session");
-                var rewind = JsonParser.parseString(body(exchange)).getAsJsonObject();
-                current.rewind(Integer.parseInt(path.substring(8)), rewind.get("action").getAsString(), rewind.has("point") ? rewind.get("point").getAsInt() : null);
-                current.acted();
-                send(exchange, 200, "{\"accepted\":true}"); return;
-            }
-            if (path.matches("/holds/[0-3]") && method.equals("POST")) {
-                if (current == null) throw new IllegalStateException("No session");
-                current.setHolds(Integer.parseInt(path.substring(7)), gson.fromJson(body(exchange), MatchSession.Holds.class));
-                current.acted();
-                send(exchange, 200, "{\"accepted\":true}"); return;
-            }
-            if (path.matches("/stops/[0-3]") && method.equals("POST")) {
-                if (current == null) throw new IllegalStateException("No session");
-                current.setStops(Integer.parseInt(path.substring(7)), gson.fromJson(body(exchange), MatchSession.Stops.class));
-                current.acted();
+                TableProtocol.act(current, Integer.parseInt(asked.group(2)), asked.group(1), () -> body(exchange));
                 send(exchange, 200, "{\"accepted\":true}"); return;
             }
             // Development only: a deployed bridge has no reveal and answers as if the route did not exist.
@@ -293,18 +231,10 @@ public final class BridgeServer implements AutoCloseable {
         if (route.equals("/stream") && method.equals("GET")) { stream(exchange, ticket); return; }
         boolean watching = ticket.seat() == MatchSession.SPECTATOR;
         if (watching && !route.equals("/stream")) { send(exchange, 403, "{\"error\":\"Spectators only watch\"}"); return; }
-        if (route.equals("/decide") && method.equals("POST")) {
-            // Sent as text so the browser needs no preflight; the body is still the JSON reply.
+        if ((route.equals("/decide") || route.equals("/read")) && method.equals("POST")) {
             current.seen(ticket.seat());
-            current.channel(ticket.seat()).submit(gson.fromJson(read(exchange, 65536), DecisionChannel.Reply.class));
-            current.acted();
-            send(exchange, 200, "{\"accepted\":true}"); return;
-        }
-        if (route.equals("/read") && method.equals("POST")) {
-            current.seen(ticket.seat());
-            var read = JsonParser.parseString(read(exchange, 4096)).getAsJsonObject();
-            current.read(ticket.seat(), read.get("item").getAsInt(), read.get("action").getAsString());
-            current.acted();
+            // Sent as text so the browser needs no preflight; the body is still JSON.
+            TableProtocol.act(current, ticket.seat(), route.equals("/decide") ? "decisions" : "read", () -> read(exchange, 65536));
             send(exchange, 200, "{\"accepted\":true}"); return;
         }
         send(exchange, 404, "{\"error\":\"Not found\"}");
@@ -343,7 +273,7 @@ public final class BridgeServer implements AutoCloseable {
                 // Watching keeps the service awake but never makes a seat present.
                 if (ticket.seat() != MatchSession.SPECTATOR) current.seen(ticket.seat());
                 var view = current.view(ticket.seat());
-                String key = changeKey(view);
+                String key = TableProtocol.changeKey(view);
                 if (!key.equals(last) || now - sent >= 5000) { event(out, "data: " + view + "\n\n"); last = key; sent = beat = now; }
                 else if (now - beat >= 15000) { event(out, ": beat\n\n"); beat = now; }
                 Thread.sleep(100);
@@ -354,15 +284,6 @@ public final class BridgeServer implements AutoCloseable {
     }
     private static void event(java.io.OutputStream out, String text) throws java.io.IOException {
         out.write(text.getBytes(StandardCharsets.UTF_8)); out.flush();
-    }
-    /** What counts as a change: everything but the clocks' running milliseconds, which the browser counts down itself. */
-    static String changeKey(JsonObject view) {
-        var copy = view.deepCopy();
-        if (copy.has("clock")) copy.getAsJsonObject("clock").remove("remainingMs");
-        if (copy.has("absent")) for (var entry : copy.getAsJsonArray("absent")) entry.getAsJsonObject().remove("remainingMs");
-        if (copy.has("clocks")) for (var entry : copy.getAsJsonArray("clocks")) entry.getAsJsonObject().remove("remainingMs");
-        if (copy.has("reading")) copy.getAsJsonObject("reading").remove("remainingMs");
-        return copy.toString();
     }
     private void safeError(HttpExchange exchange, int status, String message) {
         try { send(exchange, status, "{\"error\":\"" + message + "\"}"); } catch (Exception ignored) { }
