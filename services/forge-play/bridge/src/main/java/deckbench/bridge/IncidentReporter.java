@@ -21,8 +21,9 @@ final class IncidentReporter {
     private static final Gson GSON = new Gson();
     private static final long[] RETRY_MS = {1_000, 5_000, 15_000};
     private final String url, resultUrl, closedUrl;
-    private final String authorization;
-    private final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
+    private volatile String authorization;
+    /** HTTP/1.1, as in HostPairing: a local Next server takes the upgrade Java offers over plain http for a WebSocket. */
+    private final HttpClient client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).connectTimeout(Duration.ofSeconds(10)).build();
     private final ExecutorService sender = Executors.newSingleThreadExecutor(work -> { var thread = new Thread(work, "incident-reporter"); thread.setDaemon(true); return thread; });
     /** Test only: what was sent, instead of the network. */
     volatile Consumer<String> sent, sentResult;
@@ -32,10 +33,15 @@ final class IncidentReporter {
     IncidentReporter(String url, String resultUrl, String token) {
         this.url = url == null || url.isBlank() ? null : url;
         this.resultUrl = resultUrl != null && !resultUrl.isBlank() ? resultUrl : this.url != null && this.url.endsWith("/incidents") ? this.url.substring(0, this.url.length() - "/incidents".length()) + "/results" : null;
-        this.authorization = "Bearer " + token;
+        authorize(token);
         this.closedUrl = this.url != null && this.url.endsWith("/incidents") ? this.url.substring(0, this.url.length() - "/incidents".length()) + "/closed" : null;
     }
     static IncidentReporter fromEnvironment(String token) { return new IncidentReporter(System.getenv("FORGE_REPORT_URL"), System.getenv("FORGE_RESULT_URL"), token); }
+
+    /** On a player's own computer: only finished games go to the site, with that computer's code once it has one. */
+    static IncidentReporter forOwnComputer(String site) { return new IncidentReporter(null, site == null || site.isBlank() ? null : site.strip().replaceFirst("/+$", "") + "/api/play/results", null); }
+    /** What the next reports are sent with; none is sent before there is one. */
+    void authorize(String token) { authorization = token == null ? null : "Bearer " + token; }
 
     /** Test only: the closings that were sent. */
     volatile Consumer<String> sentClosed;
@@ -67,6 +73,8 @@ final class IncidentReporter {
         sender.execute(() -> send(url, match, json));
     }
     private void send(String target, String match, String json) {
+        String authorization = this.authorization;
+        if (authorization == null) return;
         for (int attempt = 0; ; attempt++) {
             try {
                 var response = client.send(HttpRequest.newBuilder(URI.create(target)).timeout(Duration.ofSeconds(15))

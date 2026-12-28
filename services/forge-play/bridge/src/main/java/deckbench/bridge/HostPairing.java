@@ -8,6 +8,7 @@ import java.net.http.*;
 import java.nio.file.*;
 import java.time.Duration;
 import java.util.Locale;
+import java.util.function.Consumer;
 
 /**
  * Gets this computer its code for the relay without anyone copying it: the site hands out a request, the browser opens on it,
@@ -31,12 +32,13 @@ final class HostPairing {
 
     HostPairing(String site, Path file, HostPanel panel) { this.site = URI.create(site.replaceFirst("/+$", "")); this.file = file; this.panel = panel; }
 
-    /** Connects now and stays connected, asking again whenever this computer's code stops being accepted. */
-    static void run(String relay, String given, HostPairing pairing, String token, int port, HostPanel panel) {
+    /** Connects now and stays connected, asking again whenever this computer's code stops being accepted. coded: told each code it connects with. */
+    static void run(String relay, String given, HostPairing pairing, String token, int port, HostPanel panel, Consumer<String> coded) {
         try {
             for (String saved = given != null ? given : pairing.saved(); ; saved = null) {
                 String code = saved != null ? saved : pairing.untilPaired();
                 if (code == null) return;
+                coded.accept(code);
                 var client = new RelayClient(relay, code, token, port, panel);
                 client.run();
                 if (!client.revoked || pairing == null || given != null) {

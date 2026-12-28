@@ -50,7 +50,7 @@ COPYFILE_DISABLE=1 tar --no-xattrs -cf - -C "$work/extra" . | docker run --rm -i
   cd /opt/forge-source/forge
   # --others: the patches also add files to Forge, which its git does not know.
   { git ls-files -z --cached --others --exclude-standard -- ":(glob)*" .mvn forge-core forge-game forge-ai forge-gui ":!forge-gui/res" ":!:(glob)**/.flattened-pom.xml"
-    while read -r part; do git ls-files -z -- "forge-gui/res/$part"; done < "$root/services/play-relay/assets.txt"
+    while read -r part; do git ls-files -z -- "forge-gui/res/$part"; done < <(tr -d "\r" < "$root/services/play-relay/assets.txt") # a Windows checkout ends its lines with CR
   } | tar --null -T - -cf - | tar -xf - -C "$root/forge"
   play="$root/services/forge-play"; mkdir -p "$play/bridge"
   cd /opt/deckbench-bridge

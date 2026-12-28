@@ -41,6 +41,29 @@ class IncidentReporterTest {
             reporter.flush(1000);
         } finally { site.stop(0); }
     }
+    @Test void aPlayersComputerSendsOnlyResultsAndOnlyWithItsOwnCode() throws Exception {
+        var received = new LinkedBlockingQueue<String>();
+        var site = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        site.createContext("/", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            received.add(exchange.getRequestURI() + " " + exchange.getRequestHeaders().getFirst("Authorization") + " " + exchange.getRequestHeaders().getFirst("X-Match-Id"));
+            exchange.sendResponseHeaders(201, -1); exchange.close();
+        });
+        site.start();
+        try {
+            var reporter = IncidentReporter.forOwnComputer("http://127.0.0.1:" + site.getAddress().getPort() + "/");
+            reporter.reportResult("before-its-code", "{}");
+            // Whatever was queued before the code arrived has run by the time this returns.
+            Thread.sleep(300);
+            reporter.authorize("the-code");
+            reporter.report("a-match", new Incident(1L, "stopped", 1, null, null, null, "Error", null, List.of(), List.of()));
+            reporter.reportClosed("a-match", "inactive");
+            reporter.reportResult("a-match", "{}");
+            assertEquals("/api/play/results Bearer the-code a-match", received.poll(20, TimeUnit.SECONDS));
+            reporter.flush(2000);
+            assertTrue(received.isEmpty(), "Nothing else leaves the computer");
+        } finally { site.stop(0); }
+    }
     @Test void aTraceKeepsItsCausesAndStaysShort() {
         var error = new RuntimeException("outer", new IllegalStateException("inner"));
         var trace = Incident.trace(error);

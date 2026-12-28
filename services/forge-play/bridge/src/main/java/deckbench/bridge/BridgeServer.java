@@ -23,7 +23,7 @@ public final class BridgeServer implements AutoCloseable {
     private volatile boolean closing;
     private final byte[] ticketKey;
     /** Sends what went wrong at the table to the site, which outlives this machine. */
-    final IncidentReporter reporter;
+    volatile IncidentReporter reporter;
     /** Fly sets this on every machine; a browser request that reached another table's machine is replayed to this one. */
     private final String machineId = System.getenv("FLY_MACHINE_ID");
     private MatchSession session;
@@ -414,9 +414,10 @@ public final class BridgeServer implements AutoCloseable {
             System.exit(0);
         });
         service[0] = bridge;
+        if (own) bridge.reporter = IncidentReporter.forOwnComputer(site);
         Runtime.getRuntime().addShutdownHook(new Thread(bridge::close));
         bridge.start();
-        if (own) { var connecting = new Thread(() -> HostPairing.run(relay, hostToken, pairing, token, bridge.port(), panel), "relay-client"); connecting.setDaemon(true); connecting.start(); }
+        if (own) { var connecting = new Thread(() -> HostPairing.run(relay, hostToken, pairing, token, bridge.port(), panel, bridge.reporter::authorize), "relay-client"); connecting.setDaemon(true); connecting.start(); }
         if (panel != null) {
             var showing = new Thread(() -> {
                 try { for (;; Thread.sleep(1000)) try { bridge.show(panel); } catch (RuntimeException between) { /* The game is starting or ending. */ } }
